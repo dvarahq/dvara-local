@@ -30,3 +30,15 @@ jobs:
             dvara-local.tar.gz.sha256
             install.sh
           generate_release_notes: true
+
+      - name: Publish installer to Cloudflare R2 (get.dvarahq.com/local)
+        if: ${{ secrets.R2_BUCKET != '' && secrets.R2_ENDPOINT != '' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          aws s3 cp install.sh "s3://${{ secrets.R2_BUCKET }}/local" \
+            --endpoint-url "${{ secrets.R2_ENDPOINT }}" \
+            --content-type "text/plain; charset=utf-8" \
+            --cache-control "public, max-age=300"
