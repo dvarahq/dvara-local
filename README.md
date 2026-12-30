@@ -62,15 +62,19 @@ Before you start, paste your licence in Flightdeck and create a workspace with a
 ./dvara-local join knowledge [workspace name or id]     # without a name: your first workspace
 ```
 
-This starts Knowledge Hub (`kb-ingest`, `kb-query`), the services it needs (Kafka, Redis, SeaweedFS) and Keycloak. Vectors
+This starts Knowledge Hub (one app, `kb`), the services it needs (Kafka, Redis, SeaweedFS) and Keycloak. Vectors
 are kept in the PostgreSQL that is already running (`pgvector`). Flightdeck restarts once.
 
 **Signing in.** The Knowledge pages need a sign-in from an identity provider, so this step also turns on single sign-on
 through Keycloak:
 
 1. Sign out of Flightdeck, open `http://localhost:8090/login` and choose single sign-on.
-2. Sign in as `knowledge@dvara.local`, with the password that the command prints (it's also in `.env`). This person is an
-   admin of the workspace you joined.
+2. Sign in as one of these two people, with the password that the command prints (it's also in `.env`):
+
+| Person | Role | What they see |
+|---|---|---|
+| `knowledge@dvara.local` | Admin of the workspace you joined | That workspace's knowledge bases and documents: add, search, share and delete |
+| `organization@dvara.local` | Admin of the organization | The same in every workspace, and each workspace's use, sources and limits together |
 
 - **The owner still signs in with their password.** Other people who have only a password can't sign in while single
   sign-on is on. To let them, set `DVARA_FLIGHTDECK_SECURITY_BREAKGLASSEMAILS` for `dvara-flightdeck`.
@@ -80,6 +84,18 @@ through Keycloak:
 - **Port 8180 must be free**, or set `KEYCLOAK_PORT` in `.env`.
 - **Memory:** allow about 3 GB more for Docker.
 
+## Upgrading from 1.47
+
+Knowledge Hub 1.48.0 needs a new, empty database, so a copy with 1.47 data has to start again. **This erases everything in
+it:** Flightdeck's accounts and workspaces, the runtimes that joined, and all documents.
+
+```bash
+./dvara-local reset                     # erases the local data
+```
+
+Then set `DVARA_VERSION=1.48.0` in `.env`, run `./dvara-local up`, and join again from step 1. Knowledge Hub now has one
+port, `KB_PORT`, in place of `KB_INGEST_PORT` and `KB_QUERY_PORT`.
+
 ## Commands
 
 ```bash
@@ -87,7 +103,7 @@ through Keycloak:
 ./dvara-local join gateway <token>                     # Enrol and start AI Gateway (:8080)
 ./dvara-local join mcprun <token>                      # Enrol and start MCPRun (:8083)
 ./dvara-local join agentrun <token> [runtime-id]       # Enrol and start AgentRun (:8082)
-./dvara-local join knowledge [workspace]               # Start Knowledge Hub (:8084 / :8085) and Keycloak (:8180)
+./dvara-local join knowledge [workspace]               # Start Knowledge Hub (:8084) and Keycloak (:8180)
 ./dvara-local status                                   # Show container status
 ./dvara-local logs                                     # Tail logs
 ./dvara-local down                                     # Stop containers (keeps volumes)

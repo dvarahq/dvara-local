@@ -8,6 +8,9 @@
   "roles": {
     "realm": [
       {
+        "name": "owner"
+      },
+      {
         "name": "admin"
       },
       {
@@ -138,11 +141,11 @@
       },
       "protocolMappers": [
         {
-          "name": "tenant_id",
+          "name": "account_id",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-hardcoded-claim-mapper",
           "config": {
-            "claim.name": "tenant_id",
+            "claim.name": "account_id",
             "claim.value": "${DVARA_LOCAL_ACCOUNT_ID}",
             "jsonType.label": "String",
             "access.token.claim": "true",
@@ -192,6 +195,15 @@
         "display.on.consent.screen": "false"
       },
       "protocolMappers": []
+    },
+    {
+      "name": "account-admin",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": []
     }
   ],
   "scopeMappings": [
@@ -206,6 +218,7 @@
     {
       "clientScope": "knowledge-bases",
       "roles": [
+        "owner",
         "admin",
         "developer"
       ]
@@ -213,7 +226,14 @@
     {
       "clientScope": "admin",
       "roles": [
+        "owner",
         "admin"
+      ]
+    },
+    {
+      "clientScope": "account-admin",
+      "roles": [
+        "owner"
       ]
     }
   ],
@@ -235,6 +255,25 @@
       ],
       "realmRoles": [
         "admin"
+      ]
+    },
+    {
+      "id": "8c2e7d3f-6b1a-4c5d-8e90-1f2a3b4c5d6e",
+      "username": "organization",
+      "email": "${DVARA_LOCAL_ORGANIZATION_EMAIL}",
+      "emailVerified": true,
+      "firstName": "Organization",
+      "lastName": "Admin",
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DVARA_LOCAL_ORGANIZATION_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "owner"
       ]
     }
   ],
@@ -262,7 +301,8 @@
         "organization",
         "workspace",
         "knowledge-bases",
-        "admin"
+        "admin",
+        "account-admin"
       ],
       "protocolMappers": [
         {
@@ -300,7 +340,8 @@
         "organization",
         "workspace",
         "knowledge-bases",
-        "admin"
+        "admin",
+        "account-admin"
       ],
       "protocolMappers": [
         {

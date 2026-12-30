@@ -37,7 +37,7 @@ ensure_env() {
 
   echo "==> Generating .env with unique local secrets..."
   cat > .env <<EOF
-DVARA_VERSION=1.47.0
+DVARA_VERSION=1.48.0
 DB_PASSWORD=$(gen_secret)
 DVARA_ENROLMENT_SECRET=$(gen_secret)
 DVARA_ENCRYPTION_MASTER_PASSWORD=$(gen_secret)
@@ -218,29 +218,30 @@ EOSQL
   ensure_secret DVARA_LOCAL_EXCHANGE_SECRET
   ensure_secret DVARA_LOCAL_KEYCLOAK_ADMIN_PASSWORD
   ensure_secret DVARA_LOCAL_KNOWLEDGE_PASSWORD 16
+  ensure_secret DVARA_LOCAL_ORGANIZATION_PASSWORD 16
   # From now on `up` starts Keycloak and Knowledge Hub too: Flightdeck needs Keycloak to start.
   set_env_value COMPOSE_PROFILES knowledge
 
-  echo "==> Starting Knowledge Hub for workspace '${workspace_name}' (Keycloak, Kafka, Redis, SeaweedFS, kb-ingest, kb-query)..."
+  echo "==> Starting Knowledge Hub for workspace '${workspace_name}' (Keycloak, Kafka, Redis, SeaweedFS, kb)..."
   echo "    Flightdeck restarts once, to turn on sign-in through Keycloak."
-  docker compose --profile knowledge pull --quiet keycloak kafka redis seaweedfs kb-ingest kb-query
+  docker compose --profile knowledge pull --quiet keycloak kafka redis seaweedfs kb
   docker compose --profile knowledge up -d
 
   flightdeck_port="$(get_env_value FLIGHTDECK_PORT)"
-  ingest_port="$(get_env_value KB_INGEST_PORT)"
-  query_port="$(get_env_value KB_QUERY_PORT)"
+  kb_port="$(get_env_value KB_PORT)"
   wait_for_health "Flightdeck" "http://127.0.0.1:${flightdeck_port:-8090}/actuator/health"
-  wait_for_health "kb-ingest" "http://127.0.0.1:${ingest_port:-8084}/actuator/health"
-  wait_for_health "kb-query" "http://127.0.0.1:${query_port:-8085}/actuator/health"
+  wait_for_health "Knowledge Hub" "http://127.0.0.1:${kb_port:-8084}/actuator/health"
 
   email="$(get_env_value DVARA_LOCAL_KNOWLEDGE_EMAIL)"
+  organization_email="$(get_env_value DVARA_LOCAL_ORGANIZATION_EMAIL)"
   echo ""
   echo "==> Knowledge Hub is running. To use the Knowledge pages:"
   echo "      1. Sign out of Flightdeck, then open http://localhost:${flightdeck_port:-8090}/login"
-  echo "      2. Choose single sign-on, and sign in to Keycloak as:"
-  echo "           ${email:-knowledge@dvara.local}"
-  echo "           $(get_env_value DVARA_LOCAL_KNOWLEDGE_PASSWORD)"
-  echo "         (an admin of the workspace '${workspace_name}'; the password is also in .env)"
+  echo "      2. Choose single sign-on, and sign in to Keycloak as one of these (passwords are also in .env):"
+  echo "           ${email:-knowledge@dvara.local}  $(get_env_value DVARA_LOCAL_KNOWLEDGE_PASSWORD)"
+  echo "             an admin of the workspace '${workspace_name}': adds documents and searches them"
+  echo "           ${organization_email:-organization@dvara.local}  $(get_env_value DVARA_LOCAL_ORGANIZATION_PASSWORD)"
+  echo "             an admin of the organization: also sees every workspace's use and limits"
   echo "    The owner still signs in with their password. The first search after a start may find nothing while the"
   echo "    embedding model loads: search again."
 }
