@@ -56,11 +56,29 @@ Use `./examples/sample-mcp-tool.yaml` in **MCP Studio** to publish your first go
 
 ## 5. Join Knowledge Hub
 
-Knowledge Hub does not use an enrolment token — Flightdeck is pre-wired to `http://kb-ingest:8080` and `http://kb-query:8081` on the Compose network. Start Knowledge Hub and its local dependencies (`pgvector`, Kafka, Redis, SeaweedFS):
+Before you start, paste your licence in Flightdeck and create a workspace with at least one environment. Then:
 
 ```bash
-./dvara-local join knowledge
+./dvara-local join knowledge [workspace name or id]     # without a name: your first workspace
 ```
+
+This starts Knowledge Hub (`kb-ingest`, `kb-query`), the services it needs (Kafka, Redis, SeaweedFS) and Keycloak. Vectors
+are kept in the PostgreSQL that is already running (`pgvector`). Flightdeck restarts once.
+
+**Signing in.** The Knowledge pages need a sign-in from an identity provider, so this step also turns on single sign-on
+through Keycloak:
+
+1. Sign out of Flightdeck, open `http://localhost:8090/login` and choose single sign-on.
+2. Sign in as `knowledge@dvara.local`, with the password that the command prints (it's also in `.env`). This person is an
+   admin of the workspace you joined.
+
+- **The owner still signs in with their password.** Other people who have only a password can't sign in while single
+  sign-on is on. To let them, set `DVARA_FLIGHTDECK_SECURITY_BREAKGLASSEMAILS` for `dvara-flightdeck`.
+- **Use Chrome, Edge or Firefox.** Safari may refuse Keycloak's cookies on `http://`.
+- **Uploads and searches need no model key.** For written answers, set `OPENAI_API_KEY` in `.env` and join again.
+- **The first search after a start may find nothing** while the embedding model loads. Search again.
+- **Port 8180 must be free**, or set `KEYCLOAK_PORT` in `.env`.
+- **Memory:** allow about 3 GB more for Docker.
 
 ## Commands
 
@@ -69,7 +87,7 @@ Knowledge Hub does not use an enrolment token — Flightdeck is pre-wired to `ht
 ./dvara-local join gateway <token>                     # Enrol and start AI Gateway (:8080)
 ./dvara-local join mcprun <token>                      # Enrol and start MCPRun (:8083)
 ./dvara-local join agentrun <token> [runtime-id]       # Enrol and start AgentRun (:8082)
-./dvara-local join knowledge                           # Start Knowledge Hub (:8084 / :8085)
+./dvara-local join knowledge [workspace]               # Start Knowledge Hub (:8084 / :8085) and Keycloak (:8180)
 ./dvara-local status                                   # Show container status
 ./dvara-local logs                                     # Tail logs
 ./dvara-local down                                     # Stop containers (keeps volumes)

@@ -25,12 +25,18 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      # Only once Knowledge Hub has joined: Flightdeck reads Keycloak's settings when it starts.
+      keycloak:
+        condition: service_healthy
+        required: false
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/flightdeck
       SPRING_DATASOURCE_USERNAME: dvara_app
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       DVARA_LICENSE_KEY: ${DVARA_LICENSE_KEY:-}
-      DVARA_ENROLMENT_SECRET: ${DVARA_ENROLMENT_SECRET:?DVARA_ENROLMENT_SECRET is required}
+      # Opens https://dvara-flightdeck:8443, where every runtime enrols and reads its configuration.
+      DVARA_INTERNAL_ENROLMENT_ENABLED: "true"
+      DVARA_INTERNAL_ENROLMENT_SHARED_SECRET: ${DVARA_ENROLMENT_SECRET:?DVARA_ENROLMENT_SECRET is required}
       DVARA_INTERNAL_ENROLMENT_SERVER_NAMES: dvara-flightdeck
       DVARA_ENCRYPTION_MASTER_PASSWORD: ${DVARA_ENCRYPTION_MASTER_PASSWORD:?DVARA_ENCRYPTION_MASTER_PASSWORD is required}
       DVARA_ACTUATOR_API_KEY: ${DVARA_ACTUATOR_API_KEY:?DVARA_ACTUATOR_API_KEY is required}
@@ -42,6 +48,16 @@ services:
       DVARA_FLIGHTDECK_KNOWLEDGE_INGEST_URL: http://kb-ingest:8080
       DVARA_FLIGHTDECK_KNOWLEDGE_QUERY_URL: http://kb-query:8081
       DVARA_CONTROL_LICENSE_MODE: evaluation
+      # Sign-in through Keycloak, which the Knowledge pages need. Empty (sign-in with a password only) until
+      # `./dvara-local join knowledge` sets them. The owner's password keeps working.
+      DVARA_FLIGHTDECK_OIDC_ISSUER_URI: ${DVARA_LOCAL_ISSUER:-}
+      DVARA_FLIGHTDECK_OIDC_CLIENT_ID: ${DVARA_LOCAL_SIGNIN_CLIENT:-}
+      DVARA_FLIGHTDECK_OIDC_CLIENT_SECRET: ${DVARA_LOCAL_SIGNIN_SECRET:-}
+      DVARA_FLIGHTDECK_OIDC_ROLE_CLAIM: realm_access.roles
+      DVARA_FLIGHTDECK_SECURITY_OIDC_AUTOPROVISION: "true"
+      DVARA_FLIGHTDECK_KNOWLEDGE_TOKENEXCHANGE_TOKENURL: ${DVARA_LOCAL_TOKEN_URL:-}
+      DVARA_FLIGHTDECK_KNOWLEDGE_TOKENEXCHANGE_CLIENTID: ${DVARA_LOCAL_EXCHANGE_CLIENT:-}
+      DVARA_FLIGHTDECK_KNOWLEDGE_TOKENEXCHANGE_CLIENTSECRET: ${DVARA_LOCAL_EXCHANGE_SECRET:-}
     ports:
       - "127.0.0.1:${FLIGHTDECK_PORT:-8090}:8090"
     healthcheck:
@@ -121,6 +137,38 @@ services:
   # Knowledge Hub — join with `./dvara-local join knowledge`
   # Connects to Flightdeck via DVARA_FLIGHTDECK_KNOWLEDGE_{INGEST,QUERY}_URL
   # ------------------------------------------------------------------
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    profiles: ["knowledge"]
+    command: start-dev --import-realm
+    environment:
+      # One address for the browser and the containers, because every token names it as its issuer. Browsers send
+      # *.localhost to this machine, and the network alias below does the same for the containers.
+      KC_HOSTNAME: http://keycloak.localhost:${KEYCLOAK_PORT:-8180}
+      KC_HTTP_PORT: ${KEYCLOAK_PORT:-8180}
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${DVARA_LOCAL_KEYCLOAK_ADMIN_PASSWORD:-}
+      FLIGHTDECK_PORT: ${FLIGHTDECK_PORT:-8090}
+      DVARA_LOCAL_ACCOUNT_ID: ${DVARA_LOCAL_ACCOUNT_ID:-}
+      DVARA_LOCAL_WORKSPACE_ID: ${DVARA_LOCAL_WORKSPACE_ID:-}
+      DVARA_LOCAL_KNOWLEDGE_EMAIL: ${DVARA_LOCAL_KNOWLEDGE_EMAIL:-knowledge@dvara.local}
+      DVARA_LOCAL_KNOWLEDGE_PASSWORD: ${DVARA_LOCAL_KNOWLEDGE_PASSWORD:-}
+      DVARA_LOCAL_SIGNIN_SECRET: ${DVARA_LOCAL_SIGNIN_SECRET:-}
+      DVARA_LOCAL_EXCHANGE_SECRET: ${DVARA_LOCAL_EXCHANGE_SECRET:-}
+    volumes:
+      - ./keycloak/dvara-realm.json:/opt/keycloak/data/import/dvara-realm.json:ro
+    ports:
+      - "127.0.0.1:${KEYCLOAK_PORT:-8180}:${KEYCLOAK_PORT:-8180}"
+    networks:
+      default:
+        aliases: ["keycloak.localhost"]
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
   kafka:
     image: apache/kafka-native:4.1.0
     profiles: ["knowledge"]
@@ -147,11 +195,17 @@ services:
     environment:
       AWS_ACCESS_KEY_ID: ragworks
       AWS_SECRET_ACCESS_KEY: ragworks
+    volumes:
+      - seaweedfs_data:/data
 
   kb-ingest:
     image: ghcr.io/dvarahq/kb-ingest:${DVARA_VERSION:-1.47.0}
     profiles: ["knowledge"]
     depends_on:
+      dvara-flightdeck:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       kafka:
@@ -161,6 +215,17 @@ services:
       seaweedfs:
         condition: service_started
     environment:
+      # pgvector as the vector store, and an embedding model that runs inside the app (no key needed).
+      SPRING_PROFILES_ACTIVE: stage1,onnx
+      # Only for answers written by a model. Uploads and searches work without it.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-none}
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://keycloak.localhost:${KEYCLOAK_PORT:-8180}/realms/dvara
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_AUDIENCES: rag-works
+      # Organizations, workspaces and environments come from Flightdeck.
+      RAG_TENANCY_SOURCE: bundle
+      RAG_TENANCY_BUNDLE_URL: https://dvara-flightdeck:8443
+      RAG_TENANCY_BUNDLE_SHAREDSECRET: ${DVARA_ENROLMENT_SECRET:?DVARA_ENROLMENT_SECRET is required}
+      RAG_SECURITY_TRUSTEDCLIENTS: flightdeck-knowledge
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ragworks
       SPRING_DATASOURCE_USERNAME: dvara_app
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
@@ -177,11 +242,26 @@ services:
     image: ghcr.io/dvarahq/kb-query:${DVARA_VERSION:-1.47.0}
     profiles: ["knowledge"]
     depends_on:
+      dvara-flightdeck:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       redis:
         condition: service_started
     environment:
+      # pgvector as the vector store, and an embedding model that runs inside the app (no key needed).
+      SPRING_PROFILES_ACTIVE: stage1,onnx
+      # Only for answers written by a model. Uploads and searches work without it.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-none}
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://keycloak.localhost:${KEYCLOAK_PORT:-8180}/realms/dvara
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_AUDIENCES: rag-works
+      # Organizations, workspaces and environments come from Flightdeck.
+      RAG_TENANCY_SOURCE: bundle
+      RAG_TENANCY_BUNDLE_URL: https://dvara-flightdeck:8443
+      RAG_TENANCY_BUNDLE_SHAREDSECRET: ${DVARA_ENROLMENT_SECRET:?DVARA_ENROLMENT_SECRET is required}
+      RAG_SECURITY_TRUSTEDCLIENTS: flightdeck-knowledge
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ragworks
       SPRING_DATASOURCE_USERNAME: dvara_app
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
@@ -195,3 +275,4 @@ volumes:
   gateway_data:
   agent_run_data:
   mcp_run_data:
+  seaweedfs_data:

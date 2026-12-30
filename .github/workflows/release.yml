@@ -16,9 +16,10 @@ jobs:
 
       - name: Package release tarball
         run: |
-          mkdir -p dist/dvara-local/examples
+          mkdir -p dist/dvara-local/examples dist/dvara-local/keycloak
           cp docker-compose.yml .env.example dvara-local init-db.sh README.md dist/dvara-local/
           cp examples/sample-mcp-tool.yaml dist/dvara-local/examples/
+          cp keycloak/dvara-realm.json dist/dvara-local/keycloak/
           chmod +x dist/dvara-local/dvara-local dist/dvara-local/init-db.sh
           tar -czf dvara-local.tar.gz -C dist dvara-local
           sha256sum dvara-local.tar.gz > dvara-local.tar.gz.sha256

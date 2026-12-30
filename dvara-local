@@ -158,6 +158,93 @@ wait_for_health() {
   echo " still starting (check './dvara-local logs')"
 }
 
+# Keeps a value that is already in .env, so joining again changes nothing.
+ensure_secret() {
+  if [ -z "$(get_env_value "$1")" ]; then
+    # Letters and digits only: the value goes into Keycloak's realm file and is typed by a person.
+    set_env_value "$1" "$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c "${2:-40}")"
+  fi
+}
+
+db() {
+  docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d "$1" -Atq
+}
+
+# Knowledge Hub accepts only a person's token from an identity provider, so this also starts Keycloak and turns on
+# single sign-on in Flightdeck. Optional argument: the name or id of the workspace the Keycloak user works in.
+join_knowledge() {
+  wanted="$1"
+  if ! docker compose exec -T postgres pg_isready -U postgres -d flightdeck >/dev/null 2>&1; then
+    echo "Flightdeck isn't running. Start it first: ./dvara-local up" >&2
+    exit 1
+  fi
+
+  # Data from before Knowledge Hub was added has no database for it.
+  if [ -z "$(echo "SELECT 1 FROM pg_database WHERE datname = 'ragworks'" | db postgres)" ]; then
+    echo "CREATE DATABASE ragworks OWNER dvara_app" | db postgres
+  fi
+  echo "SET client_min_messages = warning; CREATE EXTENSION IF NOT EXISTS vector; GRANT ALL ON SCHEMA public TO dvara_app;" | db ragworks
+
+  if [ -z "$wanted" ]; then
+    wanted="$(get_env_value DVARA_LOCAL_WORKSPACE_ID)"
+  fi
+  found="$(docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -v wanted="$wanted" -U postgres -d flightdeck -AtqF '|' <<'EOSQL'
+SELECT w.id, t.account_id, w.name FROM dvara_main.workspaces w JOIN dvara_main.teams t ON t.id = w.team_id
+WHERE (:'wanted' = '' OR w.id = :'wanted' OR w.name = :'wanted')
+  AND EXISTS (SELECT 1 FROM dvara_main.environments e WHERE e.workspace_id = w.id)
+ORDER BY w.created_at LIMIT 1;
+EOSQL
+)"
+  if [ -z "$found" ]; then
+    echo "No workspace to join${wanted:+ named '$wanted'}." >&2
+    echo "In Flightdeck (http://localhost:${FLIGHTDECK_PORT:-8090}): paste your licence, create a workspace with at" >&2
+    echo "least one environment, then run this again: ./dvara-local join knowledge [workspace name or id]" >&2
+    exit 1
+  fi
+  workspace_id="${found%%|*}"
+  rest="${found#*|}"
+  account_id="${rest%%|*}"
+  workspace_name="${rest#*|}"
+
+  port="$(get_env_value KEYCLOAK_PORT)"
+  issuer="http://keycloak.localhost:${port:-8180}/realms/dvara"
+  set_env_value DVARA_LOCAL_WORKSPACE_ID "$workspace_id"
+  set_env_value DVARA_LOCAL_ACCOUNT_ID "$account_id"
+  set_env_value DVARA_LOCAL_ISSUER "$issuer"
+  set_env_value DVARA_LOCAL_TOKEN_URL "$issuer/protocol/openid-connect/token"
+  set_env_value DVARA_LOCAL_SIGNIN_CLIENT flightdeck
+  set_env_value DVARA_LOCAL_EXCHANGE_CLIENT flightdeck-knowledge
+  ensure_secret DVARA_LOCAL_SIGNIN_SECRET
+  ensure_secret DVARA_LOCAL_EXCHANGE_SECRET
+  ensure_secret DVARA_LOCAL_KEYCLOAK_ADMIN_PASSWORD
+  ensure_secret DVARA_LOCAL_KNOWLEDGE_PASSWORD 16
+  # From now on `up` starts Keycloak and Knowledge Hub too: Flightdeck needs Keycloak to start.
+  set_env_value COMPOSE_PROFILES knowledge
+
+  echo "==> Starting Knowledge Hub for workspace '${workspace_name}' (Keycloak, Kafka, Redis, SeaweedFS, kb-ingest, kb-query)..."
+  echo "    Flightdeck restarts once, to turn on sign-in through Keycloak."
+  docker compose --profile knowledge pull --quiet keycloak kafka redis seaweedfs kb-ingest kb-query
+  docker compose --profile knowledge up -d
+
+  flightdeck_port="$(get_env_value FLIGHTDECK_PORT)"
+  ingest_port="$(get_env_value KB_INGEST_PORT)"
+  query_port="$(get_env_value KB_QUERY_PORT)"
+  wait_for_health "Flightdeck" "http://127.0.0.1:${flightdeck_port:-8090}/actuator/health"
+  wait_for_health "kb-ingest" "http://127.0.0.1:${ingest_port:-8084}/actuator/health"
+  wait_for_health "kb-query" "http://127.0.0.1:${query_port:-8085}/actuator/health"
+
+  email="$(get_env_value DVARA_LOCAL_KNOWLEDGE_EMAIL)"
+  echo ""
+  echo "==> Knowledge Hub is running. To use the Knowledge pages:"
+  echo "      1. Sign out of Flightdeck, then open http://localhost:${flightdeck_port:-8090}/login"
+  echo "      2. Choose single sign-on, and sign in to Keycloak as:"
+  echo "           ${email:-knowledge@dvara.local}"
+  echo "           $(get_env_value DVARA_LOCAL_KNOWLEDGE_PASSWORD)"
+  echo "         (an admin of the workspace '${workspace_name}'; the password is also in .env)"
+  echo "    The owner still signs in with their password. The first search after a start may find nothing while the"
+  echo "    embedding model loads: search again."
+}
+
 cmd="${1:-up}"
 shift || true
 
@@ -186,7 +273,7 @@ case "$cmd" in
     echo "        ./dvara-local join gateway <token>"
     echo "        ./dvara-local join mcprun <token>"
     echo "        ./dvara-local join agentrun <token> [runtime-id]"
-    echo "        ./dvara-local join knowledge"
+    echo "        ./dvara-local join knowledge [workspace]"
     echo "================================================================"
     ;;
 
@@ -237,13 +324,7 @@ case "$cmd" in
         echo "==> AgentRun (${runtime_id}) enrolled and listening on http://localhost:${AGENTRUN_PORT:-8082}"
         ;;
       knowledge)
-        echo "==> Starting Knowledge Hub (kb-ingest, kb-query, Kafka, Redis, SeaweedFS)..."
-        docker compose --profile knowledge pull kafka redis seaweedfs kb-ingest kb-query
-        docker compose --profile knowledge up -d kafka redis seaweedfs kb-ingest kb-query
-        echo "==> Knowledge Hub started:"
-        echo "      kb-ingest: http://localhost:${KB_INGEST_PORT:-8084}"
-        echo "      kb-query:  http://localhost:${KB_QUERY_PORT:-8085}"
-        echo "==> Flightdeck is pre-wired to http://kb-ingest:8080 and http://kb-query:8081."
+        join_knowledge "${1:-}"
         ;;
       *)
         echo "Usage: ./dvara-local join <gateway|mcprun|agentrun|knowledge> [token] [runtime-id]" >&2
@@ -261,6 +342,14 @@ case "$cmd" in
     ensure_docker
     # shellcheck disable=SC2086
     docker compose $ALL_PROFILES down -v
+    # The workspace is gone, so Knowledge Hub has to join again.
+    if [ -f .env ]; then
+      for key in COMPOSE_PROFILES DVARA_LOCAL_ISSUER DVARA_LOCAL_TOKEN_URL DVARA_LOCAL_SIGNIN_CLIENT \
+        DVARA_LOCAL_EXCHANGE_CLIENT DVARA_LOCAL_SIGNIN_SECRET DVARA_LOCAL_EXCHANGE_SECRET \
+        DVARA_LOCAL_WORKSPACE_ID DVARA_LOCAL_ACCOUNT_ID; do
+        set_env_value "$key" ""
+      done
+    fi
     echo "==> Stopped containers and removed local volumes."
     ;;
   logs)
