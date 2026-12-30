@@ -1,0 +1,18 @@
+# Sample MCP tool definition for testing MCPRun + MCP Studio locally.
+# Import or recreate this tool in Flightdeck -> MCP Studio, publish a bundle
+# to your enrolled MCPRun runtime, and register it on your AI Gateway.
+name: local-echo-tool
+version: "1.0.0"
+description: "Simple HTTP echo tool for verifying governed MCP calls locally"
+tools:
+  - name: http_echo
+    description: "Returns the JSON payload sent to it via httpbin.org/anything"
+    method: POST
+    url: https://httpbin.org/anything
+    inputSchema:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: "Text message to echo back"

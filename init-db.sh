@@ -26,3 +26,14 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
   ALTER DATABASE "${POSTGRES_DB}" OWNER TO dvara_app;
   GRANT ALL ON SCHEMA public TO dvara_app;
 EOSQL
+
+# Provision dedicated ragworks database with pgvector for Knowledge Hub (`./dvara-local join knowledge`)
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<-EOSQL
+  SELECT 'CREATE DATABASE ragworks OWNER dvara_app'
+  WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'ragworks')\gexec
+EOSQL
+
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname ragworks <<-EOSQL
+  CREATE EXTENSION IF NOT EXISTS vector;
+  GRANT ALL ON SCHEMA public TO dvara_app;
+EOSQL

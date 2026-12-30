@@ -1,8 +1,11 @@
 name: dvara-local
 
 services:
+  # ------------------------------------------------------------------
+  # Base Control Plane (started by `./dvara-local up`)
+  # ------------------------------------------------------------------
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:pg17
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
@@ -28,14 +31,16 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       DVARA_LICENSE_KEY: ${DVARA_LICENSE_KEY:-}
       DVARA_ENROLMENT_SECRET: ${DVARA_ENROLMENT_SECRET:?DVARA_ENROLMENT_SECRET is required}
+      DVARA_INTERNAL_ENROLMENT_SERVER_NAMES: dvara-flightdeck
       DVARA_ENCRYPTION_MASTER_PASSWORD: ${DVARA_ENCRYPTION_MASTER_PASSWORD:?DVARA_ENCRYPTION_MASTER_PASSWORD is required}
       DVARA_ACTUATOR_API_KEY: ${DVARA_ACTUATOR_API_KEY:?DVARA_ACTUATOR_API_KEY is required}
       DVARA_ACTUATOR_METRICS_API_KEY: ${DVARA_ACTUATOR_METRICS_API_KEY:?DVARA_ACTUATOR_METRICS_API_KEY is required}
       DVARA_AUDIT_HMAC_SECRET: ${DVARA_AUDIT_HMAC_SECRET:?DVARA_AUDIT_HMAC_SECRET is required}
-      DVARA_FLIGHTDECK_CLUSTER_NAME: ${DVARA_CLUSTER_NAME:-main}
       DVARA_FLIGHTDECK_PRODUCTS_AGENTS_ENABLED: "true"
       DVARA_FLIGHTDECK_PRODUCTS_MCP_ENABLED: "true"
       DVARA_FLIGHTDECK_KNOWLEDGE_ENABLED: "true"
+      DVARA_FLIGHTDECK_KNOWLEDGE_INGEST_URL: http://kb-ingest:8080
+      DVARA_FLIGHTDECK_KNOWLEDGE_QUERY_URL: http://kb-query:8081
       DVARA_CONTROL_LICENSE_MODE: evaluation
     ports:
       - "127.0.0.1:${FLIGHTDECK_PORT:-8090}:8090"
@@ -45,18 +50,19 @@ services:
       timeout: 5s
       retries: 15
 
+  # ------------------------------------------------------------------
+  # AI Gateway — join with `./dvara-local join gateway <token>`
+  # ------------------------------------------------------------------
   dvara-gateway:
     image: ghcr.io/dvarahq/dvara-ai-gateway-ent:${DVARA_VERSION:-1.47.0}
+    profiles: ["gateway"]
     depends_on:
       dvara-flightdeck:
         condition: service_healthy
     environment:
-      DVARA_LICENSE_KEY: ${DVARA_LICENSE_KEY:-}
-      DVARA_DATA_PLANE_CONTROL_PLANE_BASE_URL: http://dvara-flightdeck:8090
-      DVARA_DATA_PLANE_CONTROL_PLANE_CLUSTER: ${DVARA_CLUSTER_NAME:-main}
-      DVARA_DATA_PLANE_CONTROL_PLANE_ENROLMENT_SHARED_SECRET: ${DVARA_ENROLMENT_SECRET:?DVARA_ENROLMENT_SECRET is required}
-      DVARA_DATA_PLANE_PUBLIC_URL: http://dvara-gateway:8080
-      DVARA_LLM_GATEWAY_LOCAL_STORE_PATH: /var/lib/dvara/spool
+      DVARA_DATA_PLANE_CONTROL_PLANE_BASE_URL: https://dvara-flightdeck:8443
+      DVARA_DATA_PLANE_CONTROL_PLANE_ENROLMENT_TOKEN: ${DVARA_GATEWAY_ENROLMENT_TOKEN:-}
+      DVARA_LLM_GATEWAY_LOCAL_STORE_PATH: /var/lib/dvara/spool.db
       DVARA_ENCRYPTION_MASTER_PASSWORD: ${DVARA_ENCRYPTION_MASTER_PASSWORD:?DVARA_ENCRYPTION_MASTER_PASSWORD is required}
       DVARA_ACTUATOR_API_KEY: ${DVARA_ACTUATOR_API_KEY:?DVARA_ACTUATOR_API_KEY is required}
       DVARA_ACTUATOR_METRICS_API_KEY: ${DVARA_ACTUATOR_METRICS_API_KEY:?DVARA_ACTUATOR_METRICS_API_KEY is required}
@@ -70,52 +76,119 @@ services:
       - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     volumes:
       - gateway_data:/var/lib/dvara
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 15
+    restart: unless-stopped
 
-  # Optional full runtime fleet: start with `./dvara-local up --all`
-  agent-run:
-    image: ghcr.io/dvarahq/agent-run:${DVARA_VERSION:-1.47.0}
-    profiles: ["runtimes"]
-    depends_on:
-      dvara-gateway:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:8082:8080"
-    volumes:
-      - agent_run_data:/var/lib/agent-run
-
+  # ------------------------------------------------------------------
+  # MCPRun — join with `./dvara-local join mcprun <token>`
+  # ------------------------------------------------------------------
   mcp-run:
     image: ghcr.io/dvarahq/mcp-run:${DVARA_VERSION:-1.47.0}
-    profiles: ["runtimes"]
+    profiles: ["mcprun"]
     depends_on:
-      dvara-gateway:
+      dvara-flightdeck:
         condition: service_healthy
+    environment:
+      DVARA_MCP_BUNDLE_CONTROL_PLANE_ENROLMENT_URL: https://dvara-flightdeck:8443
+      DVARA_MCP_BUNDLE_CONTROL_PLANE_ENROLMENT_TOKEN: ${DVARA_MCPRUN_ENROLMENT_TOKEN:-}
+      DVARA_MCP_BUNDLE_CONTROL_PLANE_IDENTITY_DIRECTORY: /var/lib/mcp-run/enrolment
     ports:
-      - "127.0.0.1:8083:8080"
+      - "127.0.0.1:${MCPRUN_PORT:-8083}:8080"
     volumes:
       - mcp_run_data:/var/lib/mcp-run
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------
+  # AgentRun — join with `./dvara-local join agentrun <token> [runtime-id]`
+  # ------------------------------------------------------------------
+  agent-run:
+    image: ghcr.io/dvarahq/agent-run:${DVARA_VERSION:-1.47.0}
+    profiles: ["agentrun"]
+    depends_on:
+      dvara-flightdeck:
+        condition: service_healthy
+    environment:
+      AGENTWORKS_ENROLMENT_BASE_URL: https://dvara-flightdeck:8443
+      AGENTWORKS_ENROLMENT_RUNTIME_ID: ${DVARA_AGENTRUN_RUNTIME_ID:-agent-local-1}
+      AGENTWORKS_ENROLMENT_TOKEN: ${DVARA_AGENTRUN_ENROLMENT_TOKEN:-}
+      AGENTWORKS_ENROLMENT_DIRECTORY: /var/lib/agentworks/enrolment
+    ports:
+      - "127.0.0.1:${AGENTRUN_PORT:-8082}:8080"
+    volumes:
+      - agent_run_data:/var/lib/agentworks
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------
+  # Knowledge Hub — join with `./dvara-local join knowledge`
+  # Connects to Flightdeck via DVARA_FLIGHTDECK_KNOWLEDGE_{INGEST,QUERY}_URL
+  # ------------------------------------------------------------------
+  kafka:
+    image: apache/kafka-native:4.1.0
+    profiles: ["knowledge"]
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+
+  redis:
+    image: redis:8
+    profiles: ["knowledge"]
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.48
+    profiles: ["knowledge"]
+    command: server -s3
+    environment:
+      AWS_ACCESS_KEY_ID: ragworks
+      AWS_SECRET_ACCESS_KEY: ragworks
 
   kb-ingest:
     image: ghcr.io/dvarahq/kb-ingest:${DVARA_VERSION:-1.47.0}
-    profiles: ["runtimes"]
+    profiles: ["knowledge"]
     depends_on:
       postgres:
         condition: service_healthy
+      kafka:
+        condition: service_started
+      redis:
+        condition: service_started
+      seaweedfs:
+        condition: service_started
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ragworks
+      SPRING_DATASOURCE_USERNAME: dvara_app
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SPRING_DATA_REDIS_HOST: redis
+      RAG_OBJECT_STORAGE_ENDPOINT: http://seaweedfs:8333
+      RAG_OBJECT_STORAGE_ACCESS_KEY: ragworks
+      RAG_OBJECT_STORAGE_SECRET_KEY: ragworks
     ports:
-      - "127.0.0.1:8084:8080"
+      - "127.0.0.1:${KB_INGEST_PORT:-8084}:8080"
+    restart: unless-stopped
 
   kb-query:
     image: ghcr.io/dvarahq/kb-query:${DVARA_VERSION:-1.47.0}
-    profiles: ["runtimes"]
+    profiles: ["knowledge"]
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ragworks
+      SPRING_DATASOURCE_USERNAME: dvara_app
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      SPRING_DATA_REDIS_HOST: redis
     ports:
-      - "127.0.0.1:8085:8081"
+      - "127.0.0.1:${KB_QUERY_PORT:-8085}:8081"
+    restart: unless-stopped
 
 volumes:
   dvara_pgdata:

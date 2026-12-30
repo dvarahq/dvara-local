@@ -5,6 +5,7 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
 LEAD_ENDPOINT="https://lead.dvarahq.com/api/pricing-lead"
+ALL_PROFILES="--profile gateway --profile mcprun --profile agentrun --profile knowledge"
 
 gen_secret() {
   if command -v openssl >/dev/null 2>&1; then
@@ -37,7 +38,6 @@ ensure_env() {
   echo "==> Generating .env with unique local secrets..."
   cat > .env <<EOF
 DVARA_VERSION=1.47.0
-DVARA_CLUSTER_NAME=main
 DB_PASSWORD=$(gen_secret)
 DVARA_ENROLMENT_SECRET=$(gen_secret)
 DVARA_ENCRYPTION_MASTER_PASSWORD=$(gen_secret)
@@ -49,7 +49,13 @@ DVARA_PII_TOKEN_ENCRYPTION_MASTER_PASSWORD=$(gen_secret)
 # Paste your DVARA evaluation licence key here (or in Flightdeck Settings -> Licence)
 DVARA_LICENSE_KEY=${DVARA_LICENSE_KEY:-}
 
-# Optional upstream LLM provider keys (mock/echo is enabled by default)
+# Enrolment tokens populated by './dvara-local join <gateway|mcprun|agentrun> <token>'
+DVARA_GATEWAY_ENROLMENT_TOKEN=
+DVARA_MCPRUN_ENROLMENT_TOKEN=
+DVARA_AGENTRUN_ENROLMENT_TOKEN=
+DVARA_AGENTRUN_RUNTIME_ID=agent-local-1
+
+# Optional upstream LLM provider keys (mock/echo is enabled by default on AI Gateway)
 OPENAI_API_KEY=${OPENAI_API_KEY:-}
 ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
 GEMINI_API_KEY=${GEMINI_API_KEY:-}
@@ -81,7 +87,6 @@ prompt_license_if_missing() {
     return
   fi
 
-  # Non-interactive shell: proceed without blocking
   if [ ! -t 0 ]; then
     echo "==> Note: DVARA_LICENSE_KEY is not set. Paste your evaluation licence in Flightdeck (http://localhost:8090)."
     return
@@ -121,8 +126,7 @@ prompt_license_if_missing() {
           "$(printf '%s' "$co" | sed 's/"/\\"/g')")
         if curl -fsS -X POST "$LEAD_ENDPOINT" -H "Content-Type: application/json" -d "$payload" >/dev/null 2>&1; then
           echo "==> Evaluation licence request sent to sales@dvarahq.com."
-          echo "==> Our team will email your DVARA- key (usually the same business day)."
-          echo "==> Once it arrives, paste it in Flightdeck at http://localhost:8090 -> Settings -> Licence."
+          echo "==> Once your DVARA- key arrives by email, paste it in Flightdeck at http://localhost:8090."
         else
           echo "==> Could not reach the request endpoint. Request a key at https://docs.dvarahq.com/request-license"
         fi
@@ -131,7 +135,7 @@ prompt_license_if_missing() {
       fi
       ;;
     *)
-      echo "==> Continuing without a key. Paste your key in Flightdeck at http://localhost:8090 once it arrives by email."
+      echo "==> Continuing without a key. Paste your key in Flightdeck at http://localhost:8090 once it arrives."
       ;;
   esac
 }
@@ -163,60 +167,114 @@ case "$cmd" in
     ensure_env
     prompt_license_if_missing
 
-    PROFILE_ARGS=""
-    for arg in "$@"; do
-      if [ "$arg" = "--all" ]; then
-        PROFILE_ARGS="--profile runtimes"
-      fi
-    done
-
-    echo "==> Pulling DVARA images..."
-    # shellcheck disable=SC2086
-    docker compose $PROFILE_ARGS pull
-    echo "==> Starting dvara-local..."
-    # shellcheck disable=SC2086
-    docker compose $PROFILE_ARGS up -d
+    echo "==> Starting Flightdeck + PostgreSQL (pgvector)..."
+    docker compose pull
+    docker compose up -d
 
     wait_for_health "Flightdeck" "http://127.0.0.1:${FLIGHTDECK_PORT:-8090}/actuator/health"
-    wait_for_health "AI Gateway" "http://127.0.0.1:${GATEWAY_PORT:-8080}/actuator/health/liveness"
 
     echo ""
     echo "================================================================"
-    echo " dvara-local is running!"
+    echo " DVARA Flightdeck is running!"
     echo "----------------------------------------------------------------"
-    echo " Flightdeck UI (and Studios):  http://localhost:8090"
-    echo " AI Gateway (/v1 /mcp /a2a):   http://localhost:8080"
-    if [ -n "$PROFILE_ARGS" ]; then
-      echo " AgentRun:                     http://localhost:8082"
-      echo " MCPRun:                       http://localhost:8083"
-      echo " Knowledge Hub (ingest/query): http://localhost:8084 / :8085"
-    fi
+    echo " Flightdeck UI:  http://localhost:${FLIGHTDECK_PORT:-8090}"
     echo "----------------------------------------------------------------"
     echo " Next steps:"
-    echo "   1. Open http://localhost:8090 to complete first-owner setup."
-    echo "   2. Paste your DVARA- licence under Settings -> Licence (if not set)."
-    echo "   3. Create a workspace and API key, then test with mock/echo."
+    echo "   1. Open http://localhost:${FLIGHTDECK_PORT:-8090}, create your owner account,"
+    echo "      and paste your DVARA- licence under Settings -> Licence."
+    echo "   2. In Flightdeck (Run -> Runtimes), create runtimes and join them:"
+    echo "        ./dvara-local join gateway <token>"
+    echo "        ./dvara-local join mcprun <token>"
+    echo "        ./dvara-local join agentrun <token> [runtime-id]"
+    echo "        ./dvara-local join knowledge"
     echo "================================================================"
     ;;
+
+  join)
+    ensure_docker
+    ensure_env
+    target="${1:-}"
+    shift || true
+    case "$target" in
+      gateway)
+        token="${1:-}"
+        if [ -z "$token" ]; then
+          echo "Usage: ./dvara-local join gateway <enrolment-token>" >&2
+          echo "Generate a token in Flightdeck: Run -> Runtimes -> Add runtime (Gateway) -> Register." >&2
+          exit 1
+        fi
+        set_env_value DVARA_GATEWAY_ENROLMENT_TOKEN "$token"
+        docker compose --profile gateway pull dvara-gateway
+        docker compose --profile gateway up -d dvara-gateway
+        wait_for_health "AI Gateway" "http://127.0.0.1:${GATEWAY_PORT:-8080}/actuator/health/liveness"
+        echo "==> AI Gateway enrolled and listening on http://localhost:${GATEWAY_PORT:-8080}"
+        ;;
+      mcprun)
+        token="${1:-}"
+        if [ -z "$token" ]; then
+          echo "Usage: ./dvara-local join mcprun <enrolment-token>" >&2
+          echo "Generate a token in Flightdeck: Run -> Runtimes -> Add runtime (MCPRun) -> Register." >&2
+          exit 1
+        fi
+        set_env_value DVARA_MCPRUN_ENROLMENT_TOKEN "$token"
+        docker compose --profile mcprun pull mcp-run
+        docker compose --profile mcprun up -d mcp-run
+        echo "==> MCPRun enrolled and listening on http://localhost:${MCPRUN_PORT:-8083}"
+        echo "==> Sample MCP tool spec ready in ./examples/sample-mcp-tool.yaml"
+        ;;
+      agentrun)
+        token="${1:-}"
+        runtime_id="${2:-agent-local-1}"
+        if [ -z "$token" ]; then
+          echo "Usage: ./dvara-local join agentrun <enrolment-token> [runtime-id]" >&2
+          echo "Generate a token in Flightdeck: Run -> Runtimes -> Add runtime (AgentRun) -> Register." >&2
+          exit 1
+        fi
+        set_env_value DVARA_AGENTRUN_ENROLMENT_TOKEN "$token"
+        set_env_value DVARA_AGENTRUN_RUNTIME_ID "$runtime_id"
+        docker compose --profile agentrun pull agent-run
+        docker compose --profile agentrun up -d agent-run
+        echo "==> AgentRun (${runtime_id}) enrolled and listening on http://localhost:${AGENTRUN_PORT:-8082}"
+        ;;
+      knowledge)
+        echo "==> Starting Knowledge Hub (kb-ingest, kb-query, Kafka, Redis, SeaweedFS)..."
+        docker compose --profile knowledge pull kafka redis seaweedfs kb-ingest kb-query
+        docker compose --profile knowledge up -d kafka redis seaweedfs kb-ingest kb-query
+        echo "==> Knowledge Hub started:"
+        echo "      kb-ingest: http://localhost:${KB_INGEST_PORT:-8084}"
+        echo "      kb-query:  http://localhost:${KB_QUERY_PORT:-8085}"
+        echo "==> Flightdeck is pre-wired to http://kb-ingest:8080 and http://kb-query:8081."
+        ;;
+      *)
+        echo "Usage: ./dvara-local join <gateway|mcprun|agentrun|knowledge> [token] [runtime-id]" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+
   down)
     ensure_docker
-    docker compose --profile runtimes down
+    # shellcheck disable=SC2086
+    docker compose $ALL_PROFILES down
     ;;
   reset)
     ensure_docker
-    docker compose --profile runtimes down -v
+    # shellcheck disable=SC2086
+    docker compose $ALL_PROFILES down -v
     echo "==> Stopped containers and removed local volumes."
     ;;
   logs)
     ensure_docker
-    docker compose --profile runtimes logs -f "$@"
+    # shellcheck disable=SC2086
+    docker compose $ALL_PROFILES logs -f "$@"
     ;;
   status)
     ensure_docker
-    docker compose --profile runtimes ps
+    # shellcheck disable=SC2086
+    docker compose $ALL_PROFILES ps
     ;;
   *)
-    echo "Usage: ./dvara-local <up [--all] | down | reset | logs | status>"
+    echo "Usage: ./dvara-local <up | join <gateway|mcprun|agentrun|knowledge> | down | reset | logs | status>"
     exit 1
     ;;
 esac
