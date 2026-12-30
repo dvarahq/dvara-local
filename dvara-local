@@ -338,6 +338,30 @@ case "$cmd" in
     # shellcheck disable=SC2086
     docker compose $ALL_PROFILES down
     ;;
+  restart)
+    ensure_docker
+    target="${1:-}"
+    case "$target" in
+      gateway)
+        docker compose --profile gateway up -d --force-recreate dvara-gateway
+        wait_for_health "AI Gateway" "http://127.0.0.1:${GATEWAY_PORT:-8080}/actuator/health/liveness"
+        ;;
+      mcprun)
+        docker compose --profile mcprun up -d --force-recreate mcp-run
+        ;;
+      agentrun)
+        docker compose --profile agentrun up -d --force-recreate agent-run
+        ;;
+      flightdeck|"")
+        docker compose up -d --force-recreate dvara-flightdeck
+        wait_for_health "Flightdeck" "http://127.0.0.1:${FLIGHTDECK_PORT:-8090}/actuator/health"
+        ;;
+      *)
+        echo "Usage: ./dvara-local restart [flightdeck|gateway|mcprun|agentrun]" >&2
+        exit 1
+        ;;
+    esac
+    ;;
   reset)
     ensure_docker
     # shellcheck disable=SC2086
@@ -363,7 +387,7 @@ case "$cmd" in
     docker compose $ALL_PROFILES ps
     ;;
   *)
-    echo "Usage: ./dvara-local <up | join <gateway|mcprun|agentrun|knowledge> | down | reset | logs | status>"
+    echo "Usage: ./dvara-local <up | join <gateway|mcprun|agentrun|knowledge> | restart [service] | down | reset | logs | status>"
     exit 1
     ;;
 esac
