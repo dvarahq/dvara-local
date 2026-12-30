@@ -143,7 +143,7 @@ prompt_license_if_missing() {
 wait_for_health() {
   name="$1"
   url="$2"
-  attempts=45
+  attempts="${3:-45}"
   i=0
   printf "==> Waiting for %s " "$name"
   while [ "$i" -lt "$attempts" ]; do
@@ -230,7 +230,8 @@ EOSQL
   flightdeck_port="$(get_env_value FLIGHTDECK_PORT)"
   kb_port="$(get_env_value KB_PORT)"
   wait_for_health "Flightdeck" "http://127.0.0.1:${flightdeck_port:-8090}/actuator/health"
-  wait_for_health "Knowledge Hub" "http://127.0.0.1:${kb_port:-8084}/actuator/health"
+  echo "==> Knowledge Hub downloads its embedding model when its container is new; this can take a few minutes."
+  wait_for_health "Knowledge Hub" "http://127.0.0.1:${kb_port:-8084}/actuator/health/readiness" 300
 
   email="$(get_env_value DVARA_LOCAL_KNOWLEDGE_EMAIL)"
   organization_email="$(get_env_value DVARA_LOCAL_ORGANIZATION_EMAIL)"
@@ -242,8 +243,7 @@ EOSQL
   echo "             an admin of the workspace '${workspace_name}': adds documents and searches them"
   echo "           ${organization_email:-organization@dvara.local}  $(get_env_value DVARA_LOCAL_ORGANIZATION_PASSWORD)"
   echo "             an admin of the organization: also sees every workspace's use and limits"
-  echo "    The owner still signs in with their password. The first search after a start may find nothing while the"
-  echo "    embedding model loads: search again."
+  echo "    The owner still signs in with their password."
 }
 
 cmd="${1:-up}"

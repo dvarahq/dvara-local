@@ -80,7 +80,7 @@ through Keycloak:
   sign-on is on. To let them, set `DVARA_FLIGHTDECK_SECURITY_BREAKGLASSEMAILS` for `dvara-flightdeck`.
 - **Use Chrome, Edge or Firefox.** Safari may refuse Keycloak's cookies on `http://`.
 - **Uploads and searches need no model key.** For written answers, set `OPENAI_API_KEY` in `.env` and join again.
-- **The first search after a start may find nothing** while the embedding model loads. Search again.
+- **Joining takes a few minutes** the first time: Knowledge Hub downloads its embedding model, and is ready once it has.
 - **Port 8180 must be free**, or set `KEYCLOAK_PORT` in `.env`.
 - **Memory:** allow about 3 GB more for Docker.
 
