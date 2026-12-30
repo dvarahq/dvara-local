@@ -19,7 +19,7 @@ tar -xzf dvara-local.tar.gz && cd dvara-local && ./dvara-local up
 
 The `./dvara-local up` launcher automatically:
 1. Generates unique local secrets in `.env`.
-2. Prompts to paste your `DVARA-` evaluation licence key (or request one directly via [docs.dvarahq.com/request-license](https://docs.dvarahq.com/request-license)).
+2. Prompts to paste your `DVARA-` evaluation licence key, or submit a request via [docs.dvarahq.com/request-license](https://docs.dvarahq.com/request-license) (evaluation keys are issued by email, usually the same business day, and can be pasted into Flightdeck at `http://localhost:8090` once delivered).
 3. Pulls the public `ghcr.io/dvarahq/...` images and waits for Flightdeck and AI Gateway to become healthy.
 
 ## Local endpoints

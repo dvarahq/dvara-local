@@ -90,8 +90,8 @@ prompt_license_if_missing() {
   echo ""
   echo "DVARA Enterprise Flightdeck requires an evaluation licence key (DVARA-...)."
   echo "  [1] Paste an existing DVARA- licence key"
-  echo "  [2] Request an evaluation licence now (emailed via sales@dvarahq.com)"
-  echo "  [3] Skip for now and paste it in Flightdeck later"
+  echo "  [2] Request an evaluation licence (emailed by our team, usually same business day)"
+  echo "  [3] Skip for now and paste it in Flightdeck once it arrives"
   printf "Choose [1/2/3] (default 3): "
   read -r choice || choice="3"
 
@@ -120,7 +120,9 @@ prompt_license_if_missing() {
           "$(printf '%s' "$em" | sed 's/"/\\"/g')" \
           "$(printf '%s' "$co" | sed 's/"/\\"/g')")
         if curl -fsS -X POST "$LEAD_ENDPOINT" -H "Content-Type: application/json" -d "$payload" >/dev/null 2>&1; then
-          echo "==> Evaluation licence request sent to sales@dvarahq.com. Check your inbox (usually same business day)."
+          echo "==> Evaluation licence request sent to sales@dvarahq.com."
+          echo "==> Our team will email your DVARA- key (usually the same business day)."
+          echo "==> Once it arrives, paste it in Flightdeck at http://localhost:8090 -> Settings -> Licence."
         else
           echo "==> Could not reach the request endpoint. Request a key at https://docs.dvarahq.com/request-license"
         fi
@@ -129,7 +131,7 @@ prompt_license_if_missing() {
       fi
       ;;
     *)
-      echo "==> Continuing without a key. Paste your key in Flightdeck at http://localhost:8090 once ready."
+      echo "==> Continuing without a key. Paste your key in Flightdeck at http://localhost:8090 once it arrives by email."
       ;;
   esac
 }
