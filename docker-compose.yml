@@ -36,6 +36,7 @@ services:
       DVARA_FLIGHTDECK_PRODUCTS_AGENTS_ENABLED: "true"
       DVARA_FLIGHTDECK_PRODUCTS_MCP_ENABLED: "true"
       DVARA_FLIGHTDECK_KNOWLEDGE_ENABLED: "true"
+      DVARA_CONTROL_LICENSE_MODE: evaluation
     ports:
       - "127.0.0.1:${FLIGHTDECK_PORT:-8090}:8090"
     healthcheck:
