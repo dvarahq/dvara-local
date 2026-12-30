@@ -177,8 +177,8 @@ case "$cmd" in
     # shellcheck disable=SC2086
     docker compose $PROFILE_ARGS up -d
 
-    wait_for_health "Flightdeck" "http://127.0.0.1:8090/actuator/health"
-    wait_for_health "AI Gateway" "http://127.0.0.1:8080/actuator/health"
+    wait_for_health "Flightdeck" "http://127.0.0.1:${FLIGHTDECK_PORT:-8090}/actuator/health"
+    wait_for_health "AI Gateway" "http://127.0.0.1:${GATEWAY_PORT:-8080}/actuator/health/liveness"
 
     echo ""
     echo "================================================================"
