@@ -1,0 +1,49 @@
+# Starter skeleton for dvara-local (1.47.0).
+# Image tags and enrolment bootstrap variables will be finalized in Phase 1.
+
+name: dvara-local
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: dvara
+      POSTGRES_PASSWORD: dvara-local-dev-password
+      POSTGRES_DB: flightdeck
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - dvara_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dvara -d flightdeck"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  flightdeck:
+    image: ghcr.io/dvarahq/dvara-flightdeck:${DVARA_VERSION:-1.47.0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/flightdeck
+      SPRING_DATASOURCE_USERNAME: dvara
+      SPRING_DATASOURCE_PASSWORD: dvara-local-dev-password
+      DVARA_LICENSE_KEY: ${DVARA_LICENSE_KEY:-}
+      DVARA_FLIGHTDECK_PRODUCTS_AGENTS_ENABLED: "true"
+      DVARA_FLIGHTDECK_PRODUCTS_MCP_ENABLED: "true"
+      DVARA_FLIGHTDECK_KNOWLEDGE_ENABLED: "true"
+    ports:
+      - "127.0.0.1:8090:8090"
+
+  ai-gateway:
+    image: ghcr.io/dvarahq/dvara-ee:${DVARA_VERSION:-1.47.0}
+    depends_on:
+      - flightdeck
+    environment:
+      DVARA_LICENSE_KEY: ${DVARA_LICENSE_KEY:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  dvara_pgdata:
