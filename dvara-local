@@ -1,0 +1,220 @@
+#!/usr/bin/env sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+cd "$SCRIPT_DIR"
+
+LEAD_ENDPOINT="https://lead.dvarahq.com/api/pricing-lead"
+
+gen_secret() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -base64 32 | tr -d '\n'
+  else
+    LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40
+  fi
+}
+
+ensure_docker() {
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Error: Docker is required." >&2
+    exit 1
+  fi
+  if ! docker compose version >/dev/null 2>&1; then
+    echo "Error: Docker Compose v2 ('docker compose') is required." >&2
+    exit 1
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    echo "Error: Docker daemon is not running. Start Docker and try again." >&2
+    exit 1
+  fi
+}
+
+ensure_env() {
+  if [ -f .env ]; then
+    return
+  fi
+
+  echo "==> Generating .env with unique local secrets..."
+  cat > .env <<EOF
+DVARA_VERSION=1.47.0
+DVARA_CLUSTER_NAME=main
+DB_PASSWORD=$(gen_secret)
+DVARA_ENROLMENT_SECRET=$(gen_secret)
+DVARA_ENCRYPTION_MASTER_PASSWORD=$(gen_secret)
+DVARA_ACTUATOR_API_KEY=$(gen_secret)
+DVARA_ACTUATOR_METRICS_API_KEY=$(gen_secret)
+DVARA_AUDIT_HMAC_SECRET=$(gen_secret)
+DVARA_PII_TOKEN_ENCRYPTION_MASTER_PASSWORD=$(gen_secret)
+
+# Paste your DVARA evaluation licence key here (or in Flightdeck Settings -> Licence)
+DVARA_LICENSE_KEY=${DVARA_LICENSE_KEY:-}
+
+# Optional upstream LLM provider keys (mock/echo is enabled by default)
+OPENAI_API_KEY=${OPENAI_API_KEY:-}
+ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+GEMINI_API_KEY=${GEMINI_API_KEY:-}
+EOF
+}
+
+get_env_value() {
+  key="$1"
+  grep -E "^${key}=" .env 2>/dev/null | head -n 1 | cut -d'=' -f2- || true
+}
+
+set_env_value() {
+  key="$1"
+  val="$2"
+  tmp="$(mktemp)"
+  awk -v k="$key" -v v="$val" '
+    BEGIN { updated = 0 }
+    index($0, k "=") == 1 { print k "=" v; updated = 1; next }
+    { print }
+    END { if (!updated) print k "=" v }
+  ' .env > "$tmp"
+  mv "$tmp" .env
+}
+
+prompt_license_if_missing() {
+  current_key="${DVARA_LICENSE_KEY:-$(get_env_value DVARA_LICENSE_KEY)}"
+  if [ -n "$current_key" ]; then
+    set_env_value DVARA_LICENSE_KEY "$current_key"
+    return
+  fi
+
+  # Non-interactive shell: proceed without blocking
+  if [ ! -t 0 ]; then
+    echo "==> Note: DVARA_LICENSE_KEY is not set. Paste your evaluation licence in Flightdeck (http://localhost:8090)."
+    return
+  fi
+
+  echo ""
+  echo "DVARA Enterprise Flightdeck requires an evaluation licence key (DVARA-...)."
+  echo "  [1] Paste an existing DVARA- licence key"
+  echo "  [2] Request an evaluation licence now (emailed via sales@dvarahq.com)"
+  echo "  [3] Skip for now and paste it in Flightdeck later"
+  printf "Choose [1/2/3] (default 3): "
+  read -r choice || choice="3"
+
+  case "$choice" in
+    1)
+      printf "Paste DVARA- licence key: "
+      read -r pasted_key || pasted_key=""
+      if [ -n "$pasted_key" ]; then
+        set_env_value DVARA_LICENSE_KEY "$pasted_key"
+        echo "==> Saved DVARA_LICENSE_KEY to .env"
+      fi
+      ;;
+    2)
+      printf "First name: "
+      read -r fn || fn=""
+      printf "Last name: "
+      read -r ln || ln=""
+      printf "Work email: "
+      read -r em || em=""
+      printf "Company: "
+      read -r co || co=""
+      if [ -n "$fn" ] && [ -n "$ln" ] && [ -n "$em" ] && [ -n "$co" ]; then
+        payload=$(printf '{"first_name":"%s","last_name":"%s","email":"%s","company":"%s","plan":"pilot","volume":"unsure","deployment":"unsure","region":"","start_window":"exploring","message":"[dvara-local Evaluation License]","company_url":"","source":"pricing"}' \
+          "$(printf '%s' "$fn" | sed 's/"/\\"/g')" \
+          "$(printf '%s' "$ln" | sed 's/"/\\"/g')" \
+          "$(printf '%s' "$em" | sed 's/"/\\"/g')" \
+          "$(printf '%s' "$co" | sed 's/"/\\"/g')")
+        if curl -fsS -X POST "$LEAD_ENDPOINT" -H "Content-Type: application/json" -d "$payload" >/dev/null 2>&1; then
+          echo "==> Evaluation licence request sent to sales@dvarahq.com. Check your inbox (usually same business day)."
+        else
+          echo "==> Could not reach the request endpoint. Request a key at https://docs.dvarahq.com/request-license"
+        fi
+      else
+        echo "==> Incomplete fields; request a key anytime at https://docs.dvarahq.com/request-license"
+      fi
+      ;;
+    *)
+      echo "==> Continuing without a key. Paste your key in Flightdeck at http://localhost:8090 once ready."
+      ;;
+  esac
+}
+
+wait_for_health() {
+  name="$1"
+  url="$2"
+  attempts=45
+  i=0
+  printf "==> Waiting for %s " "$name"
+  while [ "$i" -lt "$attempts" ]; do
+    if curl -fsS "$url" >/dev/null 2>&1; then
+      echo " ready!"
+      return 0
+    fi
+    printf "."
+    sleep 2
+    i=$((i + 1))
+  done
+  echo " still starting (check './dvara-local logs')"
+}
+
+cmd="${1:-up}"
+shift || true
+
+case "$cmd" in
+  up)
+    ensure_docker
+    ensure_env
+    prompt_license_if_missing
+
+    PROFILE_ARGS=""
+    for arg in "$@"; do
+      if [ "$arg" = "--all" ]; then
+        PROFILE_ARGS="--profile runtimes"
+      fi
+    done
+
+    echo "==> Pulling DVARA images..."
+    # shellcheck disable=SC2086
+    docker compose $PROFILE_ARGS pull
+    echo "==> Starting dvara-local..."
+    # shellcheck disable=SC2086
+    docker compose $PROFILE_ARGS up -d
+
+    wait_for_health "Flightdeck" "http://127.0.0.1:8090/actuator/health"
+    wait_for_health "AI Gateway" "http://127.0.0.1:8080/actuator/health"
+
+    echo ""
+    echo "================================================================"
+    echo " dvara-local is running!"
+    echo "----------------------------------------------------------------"
+    echo " Flightdeck UI (and Studios):  http://localhost:8090"
+    echo " AI Gateway (/v1 /mcp /a2a):   http://localhost:8080"
+    if [ -n "$PROFILE_ARGS" ]; then
+      echo " AgentRun:                     http://localhost:8082"
+      echo " MCPRun:                       http://localhost:8083"
+      echo " Knowledge Hub (ingest/query): http://localhost:8084 / :8085"
+    fi
+    echo "----------------------------------------------------------------"
+    echo " Next steps:"
+    echo "   1. Open http://localhost:8090 to complete first-owner setup."
+    echo "   2. Paste your DVARA- licence under Settings -> Licence (if not set)."
+    echo "   3. Create a workspace and API key, then test with mock/echo."
+    echo "================================================================"
+    ;;
+  down)
+    ensure_docker
+    docker compose --profile runtimes down
+    ;;
+  reset)
+    ensure_docker
+    docker compose --profile runtimes down -v
+    echo "==> Stopped containers and removed local volumes."
+    ;;
+  logs)
+    ensure_docker
+    docker compose --profile runtimes logs -f "$@"
+    ;;
+  status)
+    ensure_docker
+    docker compose --profile runtimes ps
+    ;;
+  *)
+    echo "Usage: ./dvara-local <up [--all] | down | reset | logs | status>"
+    exit 1
+    ;;
+esac

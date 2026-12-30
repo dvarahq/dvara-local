@@ -1,6 +1,3 @@
-# Starter skeleton for dvara-local (1.47.0).
-# Image tags and enrolment bootstrap variables will be finalized in Phase 1.
-
 name: dvara-local
 
 services:
@@ -8,7 +5,7 @@ services:
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: dvara
-      POSTGRES_PASSWORD: dvara-local-dev-password
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       POSTGRES_DB: flightdeck
     ports:
       - "127.0.0.1:5432:5432"
@@ -18,9 +15,9 @@ services:
       test: ["CMD-SHELL", "pg_isready -U dvara -d flightdeck"]
       interval: 5s
       timeout: 5s
-      retries: 15
+      retries: 20
 
-  flightdeck:
+  dvara-flightdeck:
     image: ghcr.io/dvarahq/dvara-flightdeck:${DVARA_VERSION:-1.47.0}
     depends_on:
       postgres:
@@ -28,22 +25,98 @@ services:
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/flightdeck
       SPRING_DATASOURCE_USERNAME: dvara
-      SPRING_DATASOURCE_PASSWORD: dvara-local-dev-password
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       DVARA_LICENSE_KEY: ${DVARA_LICENSE_KEY:-}
+      DVARA_ENROLMENT_SECRET: ${DVARA_ENROLMENT_SECRET:?DVARA_ENROLMENT_SECRET is required}
+      DVARA_ENCRYPTION_MASTER_PASSWORD: ${DVARA_ENCRYPTION_MASTER_PASSWORD:?DVARA_ENCRYPTION_MASTER_PASSWORD is required}
+      DVARA_ACTUATOR_API_KEY: ${DVARA_ACTUATOR_API_KEY:?DVARA_ACTUATOR_API_KEY is required}
+      DVARA_ACTUATOR_METRICS_API_KEY: ${DVARA_ACTUATOR_METRICS_API_KEY:?DVARA_ACTUATOR_METRICS_API_KEY is required}
+      DVARA_AUDIT_HMAC_SECRET: ${DVARA_AUDIT_HMAC_SECRET:?DVARA_AUDIT_HMAC_SECRET is required}
+      DVARA_FLIGHTDECK_CLUSTER_NAME: ${DVARA_CLUSTER_NAME:-main}
       DVARA_FLIGHTDECK_PRODUCTS_AGENTS_ENABLED: "true"
       DVARA_FLIGHTDECK_PRODUCTS_MCP_ENABLED: "true"
       DVARA_FLIGHTDECK_KNOWLEDGE_ENABLED: "true"
     ports:
       - "127.0.0.1:8090:8090"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8090/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
 
-  ai-gateway:
-    image: ghcr.io/dvarahq/dvara-ee:${DVARA_VERSION:-1.47.0}
+  dvara-gateway:
+    image: ghcr.io/dvarahq/dvara-ai-gateway-ent:${DVARA_VERSION:-1.47.0}
     depends_on:
-      - flightdeck
+      dvara-flightdeck:
+        condition: service_healthy
     environment:
       DVARA_LICENSE_KEY: ${DVARA_LICENSE_KEY:-}
+      DVARA_DATA_PLANE_CONTROL_PLANE_URL: http://dvara-flightdeck:8090
+      DVARA_DATA_PLANE_CONTROL_PLANE_CLUSTER: ${DVARA_CLUSTER_NAME:-main}
+      DVARA_DATA_PLANE_CONTROL_PLANE_ENROLMENT_SHARED_SECRET: ${DVARA_ENROLMENT_SECRET:?DVARA_ENROLMENT_SECRET is required}
+      DVARA_DATA_PLANE_PUBLIC_URL: http://dvara-gateway:8080
+      DVARA_ENCRYPTION_MASTER_PASSWORD: ${DVARA_ENCRYPTION_MASTER_PASSWORD:?DVARA_ENCRYPTION_MASTER_PASSWORD is required}
+      DVARA_ACTUATOR_API_KEY: ${DVARA_ACTUATOR_API_KEY:?DVARA_ACTUATOR_API_KEY is required}
+      DVARA_ACTUATOR_METRICS_API_KEY: ${DVARA_ACTUATOR_METRICS_API_KEY:?DVARA_ACTUATOR_METRICS_API_KEY is required}
+      DVARA_AUDIT_HMAC_SECRET: ${DVARA_AUDIT_HMAC_SECRET:?DVARA_AUDIT_HMAC_SECRET is required}
+      DVARA_PII_TOKEN_ENCRYPTION_MASTER_PASSWORD: ${DVARA_PII_TOKEN_ENCRYPTION_MASTER_PASSWORD:?DVARA_PII_TOKEN_ENCRYPTION_MASTER_PASSWORD is required}
+      MOCK_PROVIDER_ENABLED: "true"
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     ports:
       - "127.0.0.1:8080:8080"
+    volumes:
+      - gateway_data:/var/lib/dvara
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  # Optional full runtime fleet: start with `./dvara-local up --all`
+  agent-run:
+    image: ghcr.io/dvarahq/agent-run:${DVARA_VERSION:-1.47.0}
+    profiles: ["runtimes"]
+    depends_on:
+      dvara-gateway:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8082:8080"
+    volumes:
+      - agent_run_data:/var/lib/agent-run
+
+  mcp-run:
+    image: ghcr.io/dvarahq/mcp-run:${DVARA_VERSION:-1.47.0}
+    profiles: ["runtimes"]
+    depends_on:
+      dvara-gateway:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8083:8080"
+    volumes:
+      - mcp_run_data:/var/lib/mcp-run
+
+  kb-ingest:
+    image: ghcr.io/dvarahq/kb-ingest:${DVARA_VERSION:-1.47.0}
+    profiles: ["runtimes"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8084:8080"
+
+  kb-query:
+    image: ghcr.io/dvarahq/kb-query:${DVARA_VERSION:-1.47.0}
+    profiles: ["runtimes"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8085:8081"
 
 volumes:
   dvara_pgdata:
+  gateway_data:
+  agent_run_data:
+  mcp_run_data:

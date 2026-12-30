@@ -1,0 +1,32 @@
+name: Release dvara-local bundle
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package release tarball
+        run: |
+          mkdir -p dist/dvara-local
+          cp docker-compose.yml .env.example dvara-local README.md dist/dvara-local/
+          chmod +x dist/dvara-local/dvara-local
+          tar -czf dvara-local.tar.gz -C dist dvara-local
+          sha256sum dvara-local.tar.gz > dvara-local.tar.gz.sha256
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dvara-local.tar.gz
+            dvara-local.tar.gz.sha256
+            install.sh
+          generate_release_notes: true
