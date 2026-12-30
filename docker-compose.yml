@@ -7,8 +7,6 @@ services:
       POSTGRES_USER: dvara
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       POSTGRES_DB: flightdeck
-    ports:
-      - "127.0.0.1:5432:5432"
     volumes:
       - dvara_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -37,7 +35,7 @@ services:
       DVARA_FLIGHTDECK_PRODUCTS_MCP_ENABLED: "true"
       DVARA_FLIGHTDECK_KNOWLEDGE_ENABLED: "true"
     ports:
-      - "127.0.0.1:8090:8090"
+      - "127.0.0.1:${FLIGHTDECK_PORT:-8090}:8090"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8090/actuator/health || exit 1"]
       interval: 10s
@@ -65,7 +63,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     volumes:
       - gateway_data:/var/lib/dvara
     healthcheck:
