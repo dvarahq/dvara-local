@@ -43,6 +43,9 @@ The AI Gateway (`mock/echo` enabled by default) joins Flightdeck and listens on 
 ./dvara-local join mcprun <enrolment-token>
 ```
 
+MCPRun is ready to use once you promote a tool server to it; until then Flightdeck may show it as unavailable. Its image is
+built for Intel and AMD processors only, so Docker Desktop emulates it on an Apple silicon Mac.
+
 Use `./examples/sample-mcp-tool.yaml` in **MCP Studio** to publish your first governed MCP tool.
 
 ## 4. Join AgentRun
@@ -73,15 +76,15 @@ through Keycloak:
 
 | Person | Role | What they see |
 |---|---|---|
-| `knowledge@dvara.local` | Admin of the workspace you joined | That workspace's knowledge bases and documents: add, search, share and delete |
-| `organization@dvara.local` | Admin of the organization | The same in every workspace, and each workspace's use, sources and limits together |
+| `knowledge@dvara.local` | Admin of the workspaces in the joined workspace's team | A workspace's knowledge bases and documents, one workspace at a time: add, search, share and delete |
+| `organization@dvara.local` | Admin of the organization | **Organization › Knowledge settings**: every workspace's use, sources and limits together |
 
 - **The owner still signs in with their password.** Other people who have only a password can't sign in while single
   sign-on is on. To let them, set `DVARA_FLIGHTDECK_SECURITY_BREAKGLASSEMAILS` for `dvara-flightdeck`.
 - **Use Chrome, Edge or Firefox.** Safari may refuse Keycloak's cookies on `http://`.
 - **Uploads and searches need no model key.** For written answers, set `OPENAI_API_KEY` in `.env` and join again.
 - **Joining takes a few minutes** the first time: Knowledge Hub downloads its embedding model, and is ready once it has.
-- **Port 8180 must be free**, or set `KEYCLOAK_PORT` in `.env`.
+- **Port 8180 must be free**, or set `KEYCLOAK_PORT` in `.env`. Every other port can be changed there too.
 - **Memory:** allow about 3 GB more for Docker.
 
 ## Upgrading from 1.47

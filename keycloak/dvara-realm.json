@@ -8,7 +8,7 @@
   "roles": {
     "realm": [
       {
-        "name": "owner"
+        "name": "organization-admin@organization:${DVARA_LOCAL_ACCOUNT_ID}"
       },
       {
         "name": "admin"
@@ -218,7 +218,7 @@
     {
       "clientScope": "knowledge-bases",
       "roles": [
-        "owner",
+        "organization-admin@organization:${DVARA_LOCAL_ACCOUNT_ID}",
         "admin",
         "developer"
       ]
@@ -226,14 +226,14 @@
     {
       "clientScope": "admin",
       "roles": [
-        "owner",
+        "organization-admin@organization:${DVARA_LOCAL_ACCOUNT_ID}",
         "admin"
       ]
     },
     {
       "clientScope": "account-admin",
       "roles": [
-        "owner"
+        "organization-admin@organization:${DVARA_LOCAL_ACCOUNT_ID}"
       ]
     }
   ],
@@ -273,7 +273,8 @@
         }
       ],
       "realmRoles": [
-        "owner"
+        "viewer",
+        "organization-admin@organization:${DVARA_LOCAL_ACCOUNT_ID}"
       ]
     }
   ],

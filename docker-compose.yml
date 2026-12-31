@@ -99,16 +99,30 @@ services:
   # ------------------------------------------------------------------
   # MCPRun — join with `./dvara-local join mcprun <token>`
   # ------------------------------------------------------------------
+  # MCPRun runs as user 65532, and a new volume belongs to root.
+  mcp-run-volume:
+    image: pgvector/pgvector:pg17
+    profiles: ["mcprun"]
+    entrypoint: ["chown", "65532:65532", "/var/lib/mcp-run"]
+    volumes:
+      - mcp_run_data:/var/lib/mcp-run
+
   mcp-run:
     image: ghcr.io/dvarahq/mcp-run:${DVARA_VERSION:-1.48.0}
+    # The image is built for amd64 only. Docker Desktop emulates it on an Apple silicon Mac.
+    platform: linux/amd64
     profiles: ["mcprun"]
     depends_on:
       dvara-flightdeck:
         condition: service_healthy
+      mcp-run-volume:
+        condition: service_completed_successfully
     environment:
       DVARA_MCP_BUNDLE_CONTROL_PLANE_ENROLMENT_URL: https://dvara-flightdeck:8443
       DVARA_MCP_BUNDLE_CONTROL_PLANE_ENROLMENT_TOKEN: ${DVARA_MCPRUN_ENROLMENT_TOKEN:-}
       DVARA_MCP_BUNDLE_CONTROL_PLANE_IDENTITY_DIRECTORY: /var/lib/mcp-run/enrolment
+      # Audit events and calls in progress, kept across restarts. MCPRun does not start without it.
+      DVARA_MCP_LOCAL_STORE_PATH: /var/lib/mcp-run/local-store.db
     ports:
       - "127.0.0.1:${MCPRUN_PORT:-8083}:8080"
     volumes:
