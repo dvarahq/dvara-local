@@ -20,7 +20,7 @@ tar -xzf dvara-local.tar.gz && cd dvara-local && ./dvara-local up
 ```
 
 Then:
-1. Open **Flightdeck** at `http://localhost:8090` and create your initial `owner` account.
+1. Open **Flightdeck** at `http://localhost:8090` and create your initial `owner` account. The page asks for the setup code that `up` showed at the end (also in `.env`, as `DVARA_FLIGHTDECK_SETUP_CODE`).
 2. Paste your `DVARA-` evaluation licence under **Settings › Licence** (request one at [docs.dvarahq.com/request-license](https://docs.dvarahq.com/request-license) — issued by email, usually the same business day).
 
 ## 2. Join an AI Gateway

@@ -34,6 +34,8 @@ services:
       SPRING_DATASOURCE_USERNAME: dvara_app
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       DVARA_LICENSE_KEY: ${DVARA_LICENSE_KEY:-}
+      # The setup page asks for it before it creates the owner. Empty: Flightdeck makes one and writes it to its log.
+      DVARA_FLIGHTDECK_SETUP_CODE: ${DVARA_FLIGHTDECK_SETUP_CODE:-}
       # Opens https://dvara-flightdeck:8443, where every runtime enrols and reads its configuration.
       DVARA_INTERNAL_ENROLMENT_ENABLED: "true"
       DVARA_INTERNAL_ENROLMENT_SHARED_SECRET: ${DVARA_ENROLMENT_SECRET:?DVARA_ENROLMENT_SECRET is required}

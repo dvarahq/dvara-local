@@ -80,6 +80,19 @@ set_env_value() {
   mv "$tmp" .env
 }
 
+# Flightdeck's setup page asks for this code before it creates the owner account.
+ensure_setup_code() {
+  if [ -n "$(get_env_value DVARA_FLIGHTDECK_SETUP_CODE)" ]; then
+    return
+  fi
+  if command -v openssl >/dev/null 2>&1; then
+    code="$(openssl rand -hex 16)"
+  else
+    code="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 32)"
+  fi
+  set_env_value DVARA_FLIGHTDECK_SETUP_CODE "$code"
+}
+
 prompt_license_if_missing() {
   current_key="${DVARA_LICENSE_KEY:-$(get_env_value DVARA_LICENSE_KEY)}"
   if [ -n "$current_key" ]; then
@@ -253,6 +266,7 @@ case "$cmd" in
   up)
     ensure_docker
     ensure_env
+    ensure_setup_code
     prompt_license_if_missing
 
     echo "==> Starting Flightdeck + PostgreSQL (pgvector)..."
@@ -268,8 +282,10 @@ case "$cmd" in
     echo " Flightdeck UI:  http://localhost:${FLIGHTDECK_PORT:-8090}"
     echo "----------------------------------------------------------------"
     echo " Next steps:"
-    echo "   1. Open http://localhost:${FLIGHTDECK_PORT:-8090}, create your owner account,"
-    echo "      and paste your DVARA- licence under Settings -> Licence."
+    echo "   1. Open http://localhost:${FLIGHTDECK_PORT:-8090}, and create your owner account."
+    echo "      The page asks once for this setup code (also in .env):"
+    echo "        $(get_env_value DVARA_FLIGHTDECK_SETUP_CODE)"
+    echo "      Then paste your DVARA- licence under Settings -> Licence, unless you gave it above."
     echo "   2. In Flightdeck (Run -> Runtimes), create runtimes and join them:"
     echo "        ./dvara-local join gateway <token>"
     echo "        ./dvara-local join mcprun <token>"
