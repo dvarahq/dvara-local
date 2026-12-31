@@ -21,7 +21,7 @@ services:
       retries: 20
 
   dvara-flightdeck:
-    image: ghcr.io/dvarahq/dvara-flightdeck:${DVARA_VERSION:-1.47.0}
+    image: ghcr.io/dvarahq/dvara-flightdeck:${DVARA_VERSION:-1.48.0}
     depends_on:
       postgres:
         condition: service_healthy
@@ -34,6 +34,8 @@ services:
       SPRING_DATASOURCE_USERNAME: dvara_app
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       DVARA_LICENSE_KEY: ${DVARA_LICENSE_KEY:-}
+      # The setup page asks for it before it creates the owner. Empty: Flightdeck makes one and writes it to its log.
+      DVARA_FLIGHTDECK_SETUP_CODE: ${DVARA_FLIGHTDECK_SETUP_CODE:-}
       # Opens https://dvara-flightdeck:8443, where every runtime enrols and reads its configuration.
       DVARA_INTERNAL_ENROLMENT_ENABLED: "true"
       DVARA_INTERNAL_ENROLMENT_SHARED_SECRET: ${DVARA_ENROLMENT_SECRET:?DVARA_ENROLMENT_SECRET is required}
@@ -45,8 +47,8 @@ services:
       DVARA_FLIGHTDECK_PRODUCTS_AGENTS_ENABLED: "true"
       DVARA_FLIGHTDECK_PRODUCTS_MCP_ENABLED: "true"
       DVARA_FLIGHTDECK_KNOWLEDGE_ENABLED: "true"
-      DVARA_FLIGHTDECK_KNOWLEDGE_INGEST_URL: http://kb-ingest:8080
-      DVARA_FLIGHTDECK_KNOWLEDGE_QUERY_URL: http://kb-query:8081
+      DVARA_FLIGHTDECK_KNOWLEDGE_INGEST_URL: http://kb:8080
+      DVARA_FLIGHTDECK_KNOWLEDGE_QUERY_URL: http://kb:8080
       DVARA_CONTROL_LICENSE_MODE: evaluation
       # Sign-in through Keycloak, which the Knowledge pages need. Empty (sign-in with a password only) until
       # `./dvara-local join knowledge` sets them. The owner's password keeps working.
@@ -70,7 +72,7 @@ services:
   # AI Gateway — join with `./dvara-local join gateway <token>`
   # ------------------------------------------------------------------
   dvara-gateway:
-    image: ghcr.io/dvarahq/dvara-ai-gateway-ent:${DVARA_VERSION:-1.47.0}
+    image: ghcr.io/dvarahq/dvara-ai-gateway-ent:${DVARA_VERSION:-1.48.0}
     profiles: ["gateway"]
     depends_on:
       dvara-flightdeck:
@@ -97,16 +99,30 @@ services:
   # ------------------------------------------------------------------
   # MCPRun — join with `./dvara-local join mcprun <token>`
   # ------------------------------------------------------------------
+  # MCPRun runs as user 65532, and a new volume belongs to root.
+  mcp-run-volume:
+    image: pgvector/pgvector:pg17
+    profiles: ["mcprun"]
+    entrypoint: ["chown", "65532:65532", "/var/lib/mcp-run"]
+    volumes:
+      - mcp_run_data:/var/lib/mcp-run
+
   mcp-run:
-    image: ghcr.io/dvarahq/mcp-run:${DVARA_VERSION:-1.47.0}
+    image: ghcr.io/dvarahq/mcp-run:${DVARA_VERSION:-1.48.0}
+    # The image is built for amd64 only. Docker Desktop emulates it on an Apple silicon Mac.
+    platform: linux/amd64
     profiles: ["mcprun"]
     depends_on:
       dvara-flightdeck:
         condition: service_healthy
+      mcp-run-volume:
+        condition: service_completed_successfully
     environment:
       DVARA_MCP_BUNDLE_CONTROL_PLANE_ENROLMENT_URL: https://dvara-flightdeck:8443
       DVARA_MCP_BUNDLE_CONTROL_PLANE_ENROLMENT_TOKEN: ${DVARA_MCPRUN_ENROLMENT_TOKEN:-}
       DVARA_MCP_BUNDLE_CONTROL_PLANE_IDENTITY_DIRECTORY: /var/lib/mcp-run/enrolment
+      # Audit events and calls in progress, kept across restarts. MCPRun does not start without it.
+      DVARA_MCP_LOCAL_STORE_PATH: /var/lib/mcp-run/local-store.db
     ports:
       - "127.0.0.1:${MCPRUN_PORT:-8083}:8080"
     volumes:
@@ -117,7 +133,7 @@ services:
   # AgentRun — join with `./dvara-local join agentrun <token> [runtime-id]`
   # ------------------------------------------------------------------
   agent-run:
-    image: ghcr.io/dvarahq/agent-run:${DVARA_VERSION:-1.47.0}
+    image: ghcr.io/dvarahq/agent-run:${DVARA_VERSION:-1.48.0}
     profiles: ["agentrun"]
     depends_on:
       dvara-flightdeck:
@@ -135,7 +151,7 @@ services:
 
   # ------------------------------------------------------------------
   # Knowledge Hub — join with `./dvara-local join knowledge`
-  # Connects to Flightdeck via DVARA_FLIGHTDECK_KNOWLEDGE_{INGEST,QUERY}_URL
+  # One app for uploads and questions; Flightdeck reaches it at DVARA_FLIGHTDECK_KNOWLEDGE_{INGEST,QUERY}_URL
   # ------------------------------------------------------------------
   keycloak:
     image: quay.io/keycloak/keycloak:26.4
@@ -154,6 +170,8 @@ services:
       DVARA_LOCAL_WORKSPACE_ID: ${DVARA_LOCAL_WORKSPACE_ID:-}
       DVARA_LOCAL_KNOWLEDGE_EMAIL: ${DVARA_LOCAL_KNOWLEDGE_EMAIL:-knowledge@dvara.local}
       DVARA_LOCAL_KNOWLEDGE_PASSWORD: ${DVARA_LOCAL_KNOWLEDGE_PASSWORD:-}
+      DVARA_LOCAL_ORGANIZATION_EMAIL: ${DVARA_LOCAL_ORGANIZATION_EMAIL:-organization@dvara.local}
+      DVARA_LOCAL_ORGANIZATION_PASSWORD: ${DVARA_LOCAL_ORGANIZATION_PASSWORD:-}
       DVARA_LOCAL_SIGNIN_SECRET: ${DVARA_LOCAL_SIGNIN_SECRET:-}
       DVARA_LOCAL_EXCHANGE_SECRET: ${DVARA_LOCAL_EXCHANGE_SECRET:-}
     volumes:
@@ -198,8 +216,8 @@ services:
     volumes:
       - seaweedfs_data:/data
 
-  kb-ingest:
-    image: ghcr.io/dvarahq/kb-ingest:${DVARA_VERSION:-1.47.0}
+  kb:
+    image: ghcr.io/dvarahq/kb:${DVARA_VERSION:-1.48.0}
     profiles: ["knowledge"]
     depends_on:
       dvara-flightdeck:
@@ -235,39 +253,7 @@ services:
       RAG_OBJECT_STORAGE_ACCESS_KEY: ragworks
       RAG_OBJECT_STORAGE_SECRET_KEY: ragworks
     ports:
-      - "127.0.0.1:${KB_INGEST_PORT:-8084}:8080"
-    restart: unless-stopped
-
-  kb-query:
-    image: ghcr.io/dvarahq/kb-query:${DVARA_VERSION:-1.47.0}
-    profiles: ["knowledge"]
-    depends_on:
-      dvara-flightdeck:
-        condition: service_healthy
-      keycloak:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_started
-    environment:
-      # pgvector as the vector store, and an embedding model that runs inside the app (no key needed).
-      SPRING_PROFILES_ACTIVE: stage1,onnx
-      # Only for answers written by a model. Uploads and searches work without it.
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-none}
-      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://keycloak.localhost:${KEYCLOAK_PORT:-8180}/realms/dvara
-      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_AUDIENCES: rag-works
-      # Organizations, workspaces and environments come from Flightdeck.
-      RAG_TENANCY_SOURCE: bundle
-      RAG_TENANCY_BUNDLE_URL: https://dvara-flightdeck:8443
-      RAG_TENANCY_BUNDLE_SHAREDSECRET: ${DVARA_ENROLMENT_SECRET:?DVARA_ENROLMENT_SECRET is required}
-      RAG_SECURITY_TRUSTEDCLIENTS: flightdeck-knowledge
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ragworks
-      SPRING_DATASOURCE_USERNAME: dvara_app
-      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
-      SPRING_DATA_REDIS_HOST: redis
-    ports:
-      - "127.0.0.1:${KB_QUERY_PORT:-8085}:8081"
+      - "127.0.0.1:${KB_PORT:-8084}:8080"
     restart: unless-stopped
 
 volumes:

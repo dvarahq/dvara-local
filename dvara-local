@@ -37,7 +37,7 @@ ensure_env() {
 
   echo "==> Generating .env with unique local secrets..."
   cat > .env <<EOF
-DVARA_VERSION=1.47.0
+DVARA_VERSION=1.48.0
 DB_PASSWORD=$(gen_secret)
 DVARA_ENROLMENT_SECRET=$(gen_secret)
 DVARA_ENCRYPTION_MASTER_PASSWORD=$(gen_secret)
@@ -78,6 +78,38 @@ set_env_value() {
     END { if (!updated) print k "=" v }
   ' .env > "$tmp"
   mv "$tmp" .env
+}
+
+# A port can be set in the shell or in .env. The shell wins, as it does for docker compose.
+load_ports() {
+  for pair in FLIGHTDECK_PORT:8090 GATEWAY_PORT:8080 AGENTRUN_PORT:8082 MCPRUN_PORT:8083 KB_PORT:8084 KEYCLOAK_PORT:8180; do
+    name="${pair%%:*}"
+    eval "value=\"\${${name}:-}\""
+    value="${value:-$(get_env_value "$name")}"
+    export "${name}=${value:-${pair#*:}}"
+  done
+}
+
+# Remembers what has joined, so that `up` starts it again after `down`.
+add_profile() {
+  profiles="$(get_env_value COMPOSE_PROFILES)"
+  case ",${profiles}," in
+    *",$1,"*) ;;
+    *) set_env_value COMPOSE_PROFILES "${profiles:+${profiles},}$1" ;;
+  esac
+}
+
+# Flightdeck's setup page asks for this code before it creates the owner account.
+ensure_setup_code() {
+  if [ -n "$(get_env_value DVARA_FLIGHTDECK_SETUP_CODE)" ]; then
+    return
+  fi
+  if command -v openssl >/dev/null 2>&1; then
+    code="$(openssl rand -hex 16)"
+  else
+    code="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 32)"
+  fi
+  set_env_value DVARA_FLIGHTDECK_SETUP_CODE "$code"
 }
 
 prompt_license_if_missing() {
@@ -143,7 +175,7 @@ prompt_license_if_missing() {
 wait_for_health() {
   name="$1"
   url="$2"
-  attempts=45
+  attempts="${3:-45}"
   i=0
   printf "==> Waiting for %s " "$name"
   while [ "$i" -lt "$attempts" ]; do
@@ -197,7 +229,7 @@ EOSQL
 )"
   if [ -z "$found" ]; then
     echo "No workspace to join${wanted:+ named '$wanted'}." >&2
-    echo "In Flightdeck (http://localhost:${FLIGHTDECK_PORT:-8090}): paste your licence, create a workspace with at" >&2
+    echo "In Flightdeck (http://localhost:${FLIGHTDECK_PORT}): paste your licence, create a workspace with at" >&2
     echo "least one environment, then run this again: ./dvara-local join knowledge [workspace name or id]" >&2
     exit 1
   fi
@@ -206,8 +238,7 @@ EOSQL
   account_id="${rest%%|*}"
   workspace_name="${rest#*|}"
 
-  port="$(get_env_value KEYCLOAK_PORT)"
-  issuer="http://keycloak.localhost:${port:-8180}/realms/dvara"
+  issuer="http://keycloak.localhost:${KEYCLOAK_PORT}/realms/dvara"
   set_env_value DVARA_LOCAL_WORKSPACE_ID "$workspace_id"
   set_env_value DVARA_LOCAL_ACCOUNT_ID "$account_id"
   set_env_value DVARA_LOCAL_ISSUER "$issuer"
@@ -218,57 +249,59 @@ EOSQL
   ensure_secret DVARA_LOCAL_EXCHANGE_SECRET
   ensure_secret DVARA_LOCAL_KEYCLOAK_ADMIN_PASSWORD
   ensure_secret DVARA_LOCAL_KNOWLEDGE_PASSWORD 16
-  # From now on `up` starts Keycloak and Knowledge Hub too: Flightdeck needs Keycloak to start.
-  set_env_value COMPOSE_PROFILES knowledge
+  ensure_secret DVARA_LOCAL_ORGANIZATION_PASSWORD 16
+  add_profile knowledge
 
-  echo "==> Starting Knowledge Hub for workspace '${workspace_name}' (Keycloak, Kafka, Redis, SeaweedFS, kb-ingest, kb-query)..."
+  echo "==> Starting Knowledge Hub for workspace '${workspace_name}' (Keycloak, Kafka, Redis, SeaweedFS, kb)..."
   echo "    Flightdeck restarts once, to turn on sign-in through Keycloak."
-  docker compose --profile knowledge pull --quiet keycloak kafka redis seaweedfs kb-ingest kb-query
+  docker compose --profile knowledge pull --quiet keycloak kafka redis seaweedfs kb
   docker compose --profile knowledge up -d
 
-  flightdeck_port="$(get_env_value FLIGHTDECK_PORT)"
-  ingest_port="$(get_env_value KB_INGEST_PORT)"
-  query_port="$(get_env_value KB_QUERY_PORT)"
-  wait_for_health "Flightdeck" "http://127.0.0.1:${flightdeck_port:-8090}/actuator/health"
-  wait_for_health "kb-ingest" "http://127.0.0.1:${ingest_port:-8084}/actuator/health"
-  wait_for_health "kb-query" "http://127.0.0.1:${query_port:-8085}/actuator/health"
+  wait_for_health "Flightdeck" "http://127.0.0.1:${FLIGHTDECK_PORT}/actuator/health"
+  echo "==> Knowledge Hub downloads its embedding model when its container is new; this can take a few minutes."
+  wait_for_health "Knowledge Hub" "http://127.0.0.1:${KB_PORT}/actuator/health/readiness" 300
 
   email="$(get_env_value DVARA_LOCAL_KNOWLEDGE_EMAIL)"
+  organization_email="$(get_env_value DVARA_LOCAL_ORGANIZATION_EMAIL)"
   echo ""
   echo "==> Knowledge Hub is running. To use the Knowledge pages:"
-  echo "      1. Sign out of Flightdeck, then open http://localhost:${flightdeck_port:-8090}/login"
-  echo "      2. Choose single sign-on, and sign in to Keycloak as:"
-  echo "           ${email:-knowledge@dvara.local}"
-  echo "           $(get_env_value DVARA_LOCAL_KNOWLEDGE_PASSWORD)"
-  echo "         (an admin of the workspace '${workspace_name}'; the password is also in .env)"
-  echo "    The owner still signs in with their password. The first search after a start may find nothing while the"
-  echo "    embedding model loads: search again."
+  echo "      1. Sign out of Flightdeck, then open http://localhost:${FLIGHTDECK_PORT}/login"
+  echo "      2. Choose single sign-on, and sign in to Keycloak as one of these (passwords are also in .env):"
+  echo "           ${email:-knowledge@dvara.local}  $(get_env_value DVARA_LOCAL_KNOWLEDGE_PASSWORD)"
+  echo "             an admin of the workspace '${workspace_name}' and its team: adds documents and searches them"
+  echo "           ${organization_email:-organization@dvara.local}  $(get_env_value DVARA_LOCAL_ORGANIZATION_PASSWORD)"
+  echo "             an admin of the organization: also sees every workspace's use and limits"
+  echo "    The owner still signs in with their password."
 }
 
 cmd="${1:-up}"
 shift || true
+load_ports
 
 case "$cmd" in
   up)
     ensure_docker
     ensure_env
+    ensure_setup_code
     prompt_license_if_missing
 
     echo "==> Starting Flightdeck + PostgreSQL (pgvector)..."
     docker compose pull
     docker compose up -d
 
-    wait_for_health "Flightdeck" "http://127.0.0.1:${FLIGHTDECK_PORT:-8090}/actuator/health"
+    wait_for_health "Flightdeck" "http://127.0.0.1:${FLIGHTDECK_PORT}/actuator/health"
 
     echo ""
     echo "================================================================"
     echo " DVARA Flightdeck is running!"
     echo "----------------------------------------------------------------"
-    echo " Flightdeck UI:  http://localhost:${FLIGHTDECK_PORT:-8090}"
+    echo " Flightdeck UI:  http://localhost:${FLIGHTDECK_PORT}"
     echo "----------------------------------------------------------------"
     echo " Next steps:"
-    echo "   1. Open http://localhost:${FLIGHTDECK_PORT:-8090}, create your owner account,"
-    echo "      and paste your DVARA- licence under Settings -> Licence."
+    echo "   1. Open http://localhost:${FLIGHTDECK_PORT}, and create your owner account."
+    echo "      The page asks once for this setup code (also in .env):"
+    echo "        $(get_env_value DVARA_FLIGHTDECK_SETUP_CODE)"
+    echo "      Then paste your DVARA- licence under Settings -> Licence, unless you gave it above."
     echo "   2. In Flightdeck (Run -> Runtimes), create runtimes and join them:"
     echo "        ./dvara-local join gateway <token>"
     echo "        ./dvara-local join mcprun <token>"
@@ -291,10 +324,11 @@ case "$cmd" in
           exit 1
         fi
         set_env_value DVARA_GATEWAY_ENROLMENT_TOKEN "$token"
+        add_profile gateway
         docker compose --profile gateway pull dvara-gateway
         docker compose --profile gateway up -d dvara-gateway
-        wait_for_health "AI Gateway" "http://127.0.0.1:${GATEWAY_PORT:-8080}/actuator/health/liveness"
-        echo "==> AI Gateway enrolled and listening on http://localhost:${GATEWAY_PORT:-8080}"
+        wait_for_health "AI Gateway" "http://127.0.0.1:${GATEWAY_PORT}/actuator/health/liveness"
+        echo "==> AI Gateway enrolled and listening on http://localhost:${GATEWAY_PORT}"
         ;;
       mcprun)
         token="${1:-}"
@@ -304,9 +338,11 @@ case "$cmd" in
           exit 1
         fi
         set_env_value DVARA_MCPRUN_ENROLMENT_TOKEN "$token"
+        add_profile mcprun
         docker compose --profile mcprun pull mcp-run
         docker compose --profile mcprun up -d mcp-run
-        echo "==> MCPRun enrolled and listening on http://localhost:${MCPRUN_PORT:-8083}"
+        wait_for_health "MCPRun" "http://127.0.0.1:${MCPRUN_PORT}/actuator/health/liveness"
+        echo "==> MCPRun enrolled and listening on http://localhost:${MCPRUN_PORT}"
         echo "==> Sample MCP tool spec ready in ./examples/sample-mcp-tool.yaml"
         ;;
       agentrun)
@@ -319,9 +355,11 @@ case "$cmd" in
         fi
         set_env_value DVARA_AGENTRUN_ENROLMENT_TOKEN "$token"
         set_env_value DVARA_AGENTRUN_RUNTIME_ID "$runtime_id"
+        add_profile agentrun
         docker compose --profile agentrun pull agent-run
         docker compose --profile agentrun up -d agent-run
-        echo "==> AgentRun (${runtime_id}) enrolled and listening on http://localhost:${AGENTRUN_PORT:-8082}"
+        wait_for_health "AgentRun" "http://127.0.0.1:${AGENTRUN_PORT}/actuator/health/liveness"
+        echo "==> AgentRun (${runtime_id}) enrolled and listening on http://localhost:${AGENTRUN_PORT}"
         ;;
       knowledge)
         join_knowledge "${1:-}"
@@ -344,17 +382,19 @@ case "$cmd" in
     case "$target" in
       gateway)
         docker compose --profile gateway up -d --force-recreate dvara-gateway
-        wait_for_health "AI Gateway" "http://127.0.0.1:${GATEWAY_PORT:-8080}/actuator/health/liveness"
+        wait_for_health "AI Gateway" "http://127.0.0.1:${GATEWAY_PORT}/actuator/health/liveness"
         ;;
       mcprun)
         docker compose --profile mcprun up -d --force-recreate mcp-run
+        wait_for_health "MCPRun" "http://127.0.0.1:${MCPRUN_PORT}/actuator/health/liveness"
         ;;
       agentrun)
         docker compose --profile agentrun up -d --force-recreate agent-run
+        wait_for_health "AgentRun" "http://127.0.0.1:${AGENTRUN_PORT}/actuator/health/liveness"
         ;;
       flightdeck|"")
         docker compose up -d --force-recreate dvara-flightdeck
-        wait_for_health "Flightdeck" "http://127.0.0.1:${FLIGHTDECK_PORT:-8090}/actuator/health"
+        wait_for_health "Flightdeck" "http://127.0.0.1:${FLIGHTDECK_PORT}/actuator/health"
         ;;
       *)
         echo "Usage: ./dvara-local restart [flightdeck|gateway|mcprun|agentrun]" >&2
@@ -366,11 +406,12 @@ case "$cmd" in
     ensure_docker
     # shellcheck disable=SC2086
     docker compose $ALL_PROFILES down -v
-    # The workspace is gone, so Knowledge Hub has to join again.
+    # The runtimes and the workspace are gone from Flightdeck, so everything has to join again.
     if [ -f .env ]; then
       for key in COMPOSE_PROFILES DVARA_LOCAL_ISSUER DVARA_LOCAL_TOKEN_URL DVARA_LOCAL_SIGNIN_CLIENT \
         DVARA_LOCAL_EXCHANGE_CLIENT DVARA_LOCAL_SIGNIN_SECRET DVARA_LOCAL_EXCHANGE_SECRET \
-        DVARA_LOCAL_WORKSPACE_ID DVARA_LOCAL_ACCOUNT_ID; do
+        DVARA_LOCAL_WORKSPACE_ID DVARA_LOCAL_ACCOUNT_ID DVARA_GATEWAY_ENROLMENT_TOKEN \
+        DVARA_MCPRUN_ENROLMENT_TOKEN DVARA_AGENTRUN_ENROLMENT_TOKEN; do
         set_env_value "$key" ""
       done
     fi
